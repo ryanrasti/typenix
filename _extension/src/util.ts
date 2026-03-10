@@ -8,6 +8,7 @@ export const jsTsLanguageModes = [
     "typescriptreact",
     "javascript",
     "javascriptreact",
+    "nix",
 ];
 
 export const builtinTSExtensionId = "vscode.typescript-language-features";
@@ -18,7 +19,7 @@ export interface ExeInfo {
 }
 
 export function getBuiltinExePath(context: vscode.ExtensionContext): string {
-    return context.asAbsolutePath(path.join("./lib", `tsgo${process.platform === "win32" ? ".exe" : ""}`));
+    return context.asAbsolutePath(path.join("./lib", `typenix${process.platform === "win32" ? ".exe" : ""}`));
 }
 
 function workspaceResolve(relativePath: string): vscode.Uri {
@@ -33,8 +34,8 @@ function workspaceResolve(relativePath: string): vscode.Uri {
 }
 
 export async function getExe(context: vscode.ExtensionContext): Promise<ExeInfo> {
-    const config = vscode.workspace.getConfiguration("typescript.native-preview");
-    const exeName = `tsgo${process.platform === "win32" ? ".exe" : ""}`;
+    const config = vscode.workspace.getConfiguration("typenix");
+    const exeName = `typenix${process.platform === "win32" ? ".exe" : ""}`;
 
     let exe = config.get<string>("tsdk");
     if (exe) {
@@ -84,6 +85,8 @@ export function getLanguageForUri(uri: vscode.Uri): string | undefined {
             return "typescriptreact";
         case ".jsx":
             return "javascriptreact";
+        case ".nix":
+            return "nix";
         default:
             return undefined;
     }

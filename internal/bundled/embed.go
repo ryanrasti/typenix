@@ -48,23 +48,35 @@ func (vfs *wrappedFS) UseCaseSensitiveFileNames() bool {
 
 func (vfs *wrappedFS) FileExists(path string) bool {
 	if rest, ok := splitPath(path); ok {
-		_, ok := embeddedContents[rest]
-		return ok
+		if _, ok := embeddedContents[rest]; ok {
+			return true
+		}
+		if nixRest, ok := strings.CutPrefix(rest, "nixlibs/"); ok {
+			_, ok := NixLibContents[nixRest]
+			return ok
+		}
+		return false
 	}
 	return vfs.fs.FileExists(path)
 }
 
 func (vfs *wrappedFS) ReadFile(path string) (contents string, ok bool) {
 	if rest, ok := splitPath(path); ok {
-		contents, ok = embeddedContents[rest]
-		return contents, ok
+		if contents, ok = embeddedContents[rest]; ok {
+			return contents, ok
+		}
+		if nixRest, ok := strings.CutPrefix(rest, "nixlibs/"); ok {
+			contents, ok = NixLibContents[nixRest]
+			return contents, ok
+		}
+		return "", false
 	}
 	return vfs.fs.ReadFile(path)
 }
 
 func (vfs *wrappedFS) DirectoryExists(path string) bool {
 	if rest, ok := splitPath(path); ok {
-		return rest == "libs"
+		return rest == "libs" || rest == "nixlibs"
 	}
 	return vfs.fs.DirectoryExists(path)
 }
@@ -72,9 +84,11 @@ func (vfs *wrappedFS) DirectoryExists(path string) bool {
 func (vfs *wrappedFS) GetAccessibleEntries(path string) (result vfs.Entries) {
 	if rest, ok := splitPath(path); ok {
 		if rest == "" {
-			result.Directories = []string{"libs"}
+			result.Directories = []string{"libs", "nixlibs"}
 		} else if rest == "libs" {
 			result.Files = LibNames
+		} else if rest == "nixlibs" {
+			result.Files = NixLibNames
 		}
 		return result
 	}
@@ -87,12 +101,17 @@ var rootEntries = []fs.DirEntry{
 
 func (vfs *wrappedFS) Stat(path string) vfs.FileInfo {
 	if rest, ok := splitPath(path); ok {
-		if rest == "" || rest == "libs" {
+		if rest == "" || rest == "libs" || rest == "nixlibs" {
 			return &fileInfo{name: rest, mode: fs.ModeDir}
 		}
 		if lib, ok := embeddedContents[rest]; ok {
 			libName, _ := strings.CutPrefix(rest, "libs/")
 			return &fileInfo{name: libName, size: int64(len(lib))}
+		}
+		if nixRest, ok := strings.CutPrefix(rest, "nixlibs/"); ok {
+			if content, ok := NixLibContents[nixRest]; ok {
+				return &fileInfo{name: nixRest, size: int64(len(content))}
+			}
 		}
 		return nil
 	}

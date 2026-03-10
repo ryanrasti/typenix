@@ -63,6 +63,12 @@ func DeclarationNameToString(name *ast.Node) string {
 	if name == nil || name.Pos() == name.End() {
 		return "(Missing)"
 	}
+	// For identifiers, use the stored .Text property directly. This avoids
+	// reading incorrect source text when the node's position has been remapped
+	// (e.g., type annotation nodes in .nix files mapped to nix source positions).
+	if name.Kind == ast.KindIdentifier {
+		return name.AsIdentifier().Text
+	}
 	return GetTextOfNode(name)
 }
 

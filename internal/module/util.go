@@ -154,7 +154,8 @@ func GetResolutionDiagnostic(options *core.CompilerOptions, resolvedModule *Reso
 	switch resolvedModule.Extension {
 	case tspath.ExtensionTs, tspath.ExtensionDts,
 		tspath.ExtensionMts, tspath.ExtensionDmts,
-		tspath.ExtensionCts, tspath.ExtensionDcts:
+		tspath.ExtensionCts, tspath.ExtensionDcts,
+		tspath.ExtensionNix:
 		// These are always allowed.
 		return nil
 	case tspath.ExtensionTsx:
@@ -191,6 +192,8 @@ func TryGetJSExtensionForFile(fileName string, options *core.CompilerOptions) st
 		return tspath.ExtensionMjs
 	case tspath.ExtensionDcts, tspath.ExtensionCts, tspath.ExtensionCjs:
 		return tspath.ExtensionCjs
+	case tspath.ExtensionNix:
+		return tspath.ExtensionJs
 	default:
 		return ""
 	}

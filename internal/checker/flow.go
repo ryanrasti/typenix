@@ -81,6 +81,11 @@ func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Ty
 	if c.flowAnalysisDisabled {
 		return c.errorType
 	}
+	if c.flowReferenceDepth > 20 {
+		return declaredType
+	}
+	c.flowReferenceDepth++
+	defer func() { c.flowReferenceDepth-- }()
 	if flowNode == nil {
 		flowNode = getFlowNodeOfNode(reference)
 		if flowNode == nil {

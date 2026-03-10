@@ -3998,6 +3998,9 @@ func ImportFromModuleSpecifier(node *Node) *Node {
 }
 
 func TryGetImportFromModuleSpecifier(node *StringLiteralLike) *Node {
+	if node.Parent == nil {
+		return nil
+	}
 	switch node.Parent.Kind {
 	case KindImportDeclaration, KindJSImportDeclaration, KindExportDeclaration:
 		return node.Parent

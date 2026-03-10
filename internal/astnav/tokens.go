@@ -184,6 +184,9 @@ func getTokenAtPosition(
 			if ast.IsTokenKind(current.Kind) || shouldSkipChild(current) {
 				return current
 			}
+			if sourceFile.IsNonTSSource {
+				return current
+			}
 			scanner := scanner.GetScannerForSourceFile(sourceFile, left)
 			end := current.End()
 			// We should only scan up to the start of the next node in the AST after the node ending at position `left`.
@@ -438,6 +441,9 @@ func isValidPrecedingNode(node *ast.Node, sourceFile *ast.SourceFile) bool {
 }
 
 func GetStartOfNode(node *ast.Node, file *ast.SourceFile, includeJSDoc bool) int {
+	if file.IsNonTSSource {
+		return node.Pos()
+	}
 	return scanner.GetTokenPosOfNode(node, file, includeJSDoc)
 }
 
@@ -516,7 +522,7 @@ func findRightmostValidToken(endPos int, sourceFile *ast.SourceFile, containingN
 		// 3. The current node is a childless, token-less node. The answer is the current node.
 
 		// Case 2: Look at unvisited trailing tokens that occur in between the rightmost visited nodes.
-		if !shouldSkipChild(n) { // JSDoc nodes don't include trivia tokens as children.
+		if !shouldSkipChild(n) && !sourceFile.IsNonTSSource { // JSDoc nodes don't include trivia tokens as children.
 			var startPos int
 			if rightmostValidNode != nil {
 				startPos = rightmostValidNode.End()
@@ -635,6 +641,9 @@ func FindNextToken(previousToken *ast.Node, parent *ast.Node, file *ast.SourceFi
 		startPos := previousToken.End()
 		// Case 2: look for the next token directly.
 		if startPos >= n.Pos() && startPos < n.End() {
+			if file.IsNonTSSource {
+				return nil
+			}
 			scanner := scanner.GetScannerForSourceFile(file, startPos)
 			token := scanner.Token()
 			tokenFullStart := scanner.TokenFullStart()
@@ -701,6 +710,17 @@ func shouldSkipChild(node *ast.Node) bool {
 // FindChildOfKind searches for a child node or token of the specified kind within a containing node.
 // This function scans through both AST nodes and intervening tokens to find the first match.
 func FindChildOfKind(containingNode *ast.Node, kind ast.Kind, sourceFile *ast.SourceFile) *ast.Node {
+	if sourceFile.IsNonTSSource {
+		var found *ast.Node
+		containingNode.ForEachChild(func(node *ast.Node) bool {
+			if node.Kind == kind {
+				found = node
+				return true
+			}
+			return false
+		})
+		return found
+	}
 	lastNodePos := containingNode.Pos()
 	scan := scanner.GetScannerForSourceFile(sourceFile, lastNodePos)
 

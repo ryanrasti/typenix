@@ -11,13 +11,13 @@ import type * as tr from "./telemetryReporting";
 import { restartExtHostOnChangeIfNeeded } from "./util";
 
 export function registerEnablementCommands(context: vscode.ExtensionContext, telemetryReporter: tr.TelemetryReporter): void {
-    context.subscriptions.push(vscode.commands.registerCommand("typescript.native-preview.enable", () => {
+    context.subscriptions.push(vscode.commands.registerCommand("typenix.enable", () => {
         // Fire and forget, because this will restart the extension host and cause an error if we await
         telemetryReporter.sendTelemetryEvent("command.enableNativePreview");
         updateUseTsgoSetting(true);
     }));
 
-    context.subscriptions.push(vscode.commands.registerCommand("typescript.native-preview.disable", () => {
+    context.subscriptions.push(vscode.commands.registerCommand("typenix.disable", () => {
         // Fire and forget, because this will restart the extension host and cause an error if we await
         telemetryReporter.sendTelemetryEvent("command.disableNativePreview");
         updateUseTsgoSetting(false);
@@ -25,7 +25,7 @@ export function registerEnablementCommands(context: vscode.ExtensionContext, tel
 }
 
 /**
- * Updates the TypeScript Native Preview setting and reloads extension host.
+ * Updates the TypeNix setting and reloads extension host.
  * Handles both `js/ts.experimental.useTsgo` and `typescript.experimental.useTsgo`.
  */
 async function updateUseTsgoSetting(enable: boolean): Promise<void> {
@@ -59,7 +59,7 @@ function getExplicitConfigTarget(
     return undefined;
 }
 
-export const codeLensShowLocationsCommandName = "typescript.native-preview.codeLens.showLocations";
+export const codeLensShowLocationsCommandName = "typenix.codeLens.showLocations";
 export function registerCodeLensShowLocationsCommand(): vscode.Disposable {
     return vscode.commands.registerCommand(codeLensShowLocationsCommandName, showCodeLensLocations);
 

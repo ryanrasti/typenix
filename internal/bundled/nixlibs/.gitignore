@@ -1,0 +1,3 @@
+# Generated from nixpkgs submodule.
+# Run `cd internal/bundled && go run generate.go` to refresh.
+# Committed so nix builds can embed them without bootstrapping.

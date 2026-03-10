@@ -240,6 +240,13 @@ func (p *Printer) getTextOfNode(node *ast.Node, includeTrivia bool) string {
 		if p.currentSourceFile == nil || node.Parent == nil || ast.NodeIsSynthesized(node) {
 			return node.Text()
 		}
+		// For .nix files, all AST nodes are built programmatically so .Text()
+		// is always authoritative. Without this, type annotation nodes mapped
+		// to nix source positions via setAllPositions would read nix code
+		// instead of TypeScript identifier names (e.g., type parameter "T").
+		if p.currentSourceFile != nil && strings.HasSuffix(p.currentSourceFile.FileName(), ".nix") {
+			return node.Text()
+		}
 	case ast.KindStringLiteral,
 		ast.KindNumericLiteral,
 		ast.KindBigIntLiteral,
@@ -5192,14 +5199,14 @@ func (p *Printer) emitCommentsBeforeToken(token ast.Kind, pos int, contextNode *
 	if flags&tefNoComments != 0 || p.commentsDisabled {
 		// Still skip trivia so that the returned pos correctly identifies the token position.
 		// This is needed for trailing source map positions (writeTokenText advances pos by token length).
-		if p.currentSourceFile != nil && !ast.PositionIsSynthesized(pos) {
+		if p.currentSourceFile != nil && !ast.PositionIsSynthesized(pos) && !p.currentSourceFile.IsNonTSSource {
 			pos = scanner.SkipTrivia(p.currentSourceFile.Text(), pos)
 		}
 		return nil, pos
 	}
 
 	startPos := pos
-	if p.currentSourceFile != nil {
+	if p.currentSourceFile != nil && !p.currentSourceFile.IsNonTSSource {
 		pos = scanner.SkipTrivia(p.currentSourceFile.Text(), startPos)
 	}
 
@@ -5703,7 +5710,8 @@ func (p *Printer) emitSourceMapsBeforeNode(node *ast.Node) *sourceMapState {
 	if !ast.IsNotEmittedStatement(node) &&
 		emitFlags&EFNoLeadingSourceMap == 0 &&
 		p.currentSourceFile != nil &&
-		!ast.PositionIsSynthesized(loc.Pos()) {
+		!ast.PositionIsSynthesized(loc.Pos()) &&
+		!p.currentSourceFile.IsNonTSSource {
 		p.emitSourcePos(p.sourceMapSource, scanner.SkipTrivia(p.currentSourceFile.Text(), loc.Pos()))
 	}
 
@@ -5745,7 +5753,7 @@ func (p *Printer) emitSourceMapsBeforeToken(token ast.Kind, pos int, contextNode
 	if hasLoc {
 		pos = loc.Pos()
 	}
-	if pos >= 0 && p.currentSourceFile != nil {
+	if pos >= 0 && p.currentSourceFile != nil && !p.currentSourceFile.IsNonTSSource {
 		pos = scanner.SkipTrivia(p.currentSourceFile.Text(), pos)
 	}
 	if emitFlags&EFNoTokenLeadingSourceMaps == 0 && pos >= 0 {

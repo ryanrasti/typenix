@@ -19,6 +19,9 @@ func GetLastChild(node *ast.Node, sourceFile *ast.SourceFile) *ast.Node {
 	} else {
 		tokenStartPos = node.Pos()
 	}
+	if sourceFile.IsNonTSSource {
+		return lastChildNode
+	}
 	var lastToken *ast.Node
 	scanner := scanner.GetScannerForSourceFile(sourceFile, tokenStartPos)
 	for startPos := tokenStartPos; startPos < node.End(); {
@@ -96,6 +99,15 @@ func GetFirstToken(node *ast.Node, sourceFile *ast.SourceFile) *ast.Node {
 		return true
 	})
 
+	if sourceFile.IsNonTSSource {
+		if firstChild == nil {
+			return nil
+		}
+		if firstChild.Kind < ast.KindFirstNode {
+			return firstChild
+		}
+		return GetFirstToken(firstChild, sourceFile)
+	}
 	var tokenEndPosition int
 	if firstChild != nil {
 		tokenEndPosition = firstChild.Pos()

@@ -123,6 +123,9 @@ func newResolutionState(
 		state.extensions |= extensionsJson
 	}
 
+	// Always allow .nix file resolution
+	state.extensions |= extensionsNix
+
 	switch compilerOptions.GetModuleResolutionKind() {
 	case core.ModuleResolutionKindNode16:
 		state.features = NodeResolutionFeaturesNode16Default
@@ -1441,10 +1444,21 @@ func (r *resolutionState) tryAddingExtensions(extensionless string, extensions e
 				return resolved
 			}
 		}
+		if extensions&extensionsNix != 0 {
+			if resolved := r.tryExtension(tspath.ExtensionNix, extensionless, false, onlyRecordFailures); !resolved.shouldContinueSearching() {
+				return resolved
+			}
+		}
 		if r.isConfigLookup {
 			if resolved := r.tryExtension(tspath.ExtensionJson, extensionless, false, onlyRecordFailures); !resolved.shouldContinueSearching() {
 				return resolved
 			}
+		}
+		return continueSearching()
+	case tspath.ExtensionNix:
+		// .nix files resolve directly to themselves
+		if resolved := r.tryExtension(tspath.ExtensionNix, extensionless, false, onlyRecordFailures); !resolved.shouldContinueSearching() {
+			return resolved
 		}
 		return continueSearching()
 	default:
@@ -1589,7 +1603,16 @@ func (r *resolutionState) loadNodeModuleFromDirectoryWorker(ext extensions, cand
 
 	// ESM mode resolutions don't do package 'index' lookups
 	if !r.esmMode {
-		return r.loadModuleFromFile(ext, indexPath, onlyRecordFailures || !r.resolver.host.FS().DirectoryExists(candidate))
+		if result := r.loadModuleFromFile(ext, indexPath, onlyRecordFailures || !r.resolver.host.FS().DirectoryExists(candidate)); !result.shouldContinueSearching() {
+			return result
+		}
+		// For .nix imports, try default.nix in directories (like index.ts for TS).
+		if ext&extensionsNix != 0 {
+			defaultNixPath := tspath.CombinePaths(candidate, "default")
+			if result := r.loadModuleFromFile(ext, defaultNixPath, onlyRecordFailures || !r.resolver.host.FS().DirectoryExists(candidate)); !result.shouldContinueSearching() {
+				return result
+			}
+		}
 	}
 	return continueSearching()
 }
@@ -1974,7 +1997,8 @@ func extensionIsOk(extensions extensions, extension string) bool {
 	return (extensions&extensionsJavaScript != 0 && (extension == tspath.ExtensionJs || extension == tspath.ExtensionJsx || extension == tspath.ExtensionMjs || extension == tspath.ExtensionCjs) ||
 		(extensions&extensionsTypeScript != 0 && (extension == tspath.ExtensionTs || extension == tspath.ExtensionTsx || extension == tspath.ExtensionMts || extension == tspath.ExtensionCts)) ||
 		(extensions&extensionsDeclaration != 0 && (extension == tspath.ExtensionDts || extension == tspath.ExtensionDmts || extension == tspath.ExtensionDcts)) ||
-		(extensions&extensionsJson != 0 && extension == tspath.ExtensionJson))
+		(extensions&extensionsJson != 0 && extension == tspath.ExtensionJson) ||
+		(extensions&extensionsNix != 0 && extension == tspath.ExtensionNix))
 }
 
 func ResolveConfig(moduleName string, containingFile string, host ResolutionHost) *ResolvedModule {

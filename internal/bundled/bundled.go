@@ -51,3 +51,8 @@ var testingLibPath = sync.OnceValue(func() string {
 func TestingLibPath() string {
 	return testingLibPath()
 }
+
+// NixLibPath returns the path to the bundled nix type definitions.
+func NixLibPath() string {
+	return nixLibPath()
+}

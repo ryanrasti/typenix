@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/bundled"
 	"github.com/microsoft/typescript-go/internal/collections"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/module"
@@ -129,11 +130,28 @@ func processAllProgramFiles(
 		loader.addRootTask(rootFile, nil, &FileIncludeReason{kind: fileIncludeKindRootFile, data: index})
 	}
 	if len(rootFiles) > 0 && compilerOptions.NoLib.IsFalseOrUnknown() {
-		if compilerOptions.Lib == nil {
+		// Check if this is a nix project (any .nix root files).
+		hasNix := false
+		for _, rf := range rootFiles {
+			if strings.HasSuffix(rf, ".nix") {
+				hasNix = true
+				break
+			}
+		}
+		if hasNix {
+			// Nix projects get nixlibs instead of TS libs.
+			// builtins.d.ts: nix builtins + base types
+			// by-name.d.ts: package name → Derivation mapping
+			// nixpkgs.d.ts: Lib, Nixpkgs, Stdenv, Platform types
+			nixLibDir := bundled.NixLibPath()
+			for _, name := range bundled.NixLibNames {
+				nixPath := tspath.CombinePaths(nixLibDir, name)
+				loader.addRootTask(nixPath, nil, &FileIncludeReason{kind: fileIncludeKindLibFile})
+			}
+		} else if compilerOptions.Lib == nil {
 			name := tsoptions.GetDefaultLibFileName(compilerOptions)
 			libFile := loader.pathForLibFile(name)
 			loader.addRootTask(libFile.path, libFile, &FileIncludeReason{kind: fileIncludeKindLibFile})
-
 		} else {
 			for index, lib := range compilerOptions.Lib {
 				if name, ok := tsoptions.GetLibFileName(lib); ok {
@@ -553,6 +571,9 @@ func getDefaultResolutionModeForFile(fileName string, meta ast.SourceFileMetaDat
 }
 
 func getModeForUsageLocation(fileName string, meta ast.SourceFileMetaData, usage *ast.StringLiteralLike, options *core.CompilerOptions) core.ResolutionMode {
+	if usage.Parent == nil {
+		return getDefaultResolutionModeForFile(fileName, meta, options)
+	}
 	if ast.IsImportDeclaration(usage.Parent) || usage.Parent.Kind == ast.KindJSImportDeclaration || ast.IsExportDeclaration(usage.Parent) || ast.IsJSDocImportTag(usage.Parent) {
 		isTypeOnly := ast.IsExclusivelyTypeOnlyImportOrExport(usage.Parent)
 		if isTypeOnly {

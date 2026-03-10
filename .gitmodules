@@ -2,3 +2,7 @@
 	path = _submodules/TypeScript
 	url = https://github.com/microsoft/TypeScript.git
 	branch = tsgo-port
+[submodule "_submodules/nixpkgs"]
+	path = _submodules/nixpkgs
+	url = https://github.com/ryanrasti/nixpkgs.git
+	branch = typenix

@@ -36,6 +36,16 @@ func (l *LanguageService) ProvideHover(ctx context.Context, documentURI lsproto.
 	symbol := getSymbolAtLocationForQuickInfo(c, node)
 	quickInfo, documentation := l.getQuickInfoAndDocumentationForSymbol(c, symbol, rangeNode, contentFormat)
 	if quickInfo == "" {
+		// Nix path phantom type: when hovering over a string literal inside
+		// an AsExpression (the __import brand), show the module type.
+		if node.Kind == ast.KindStringLiteral && node.Parent != nil && node.Parent.Kind == ast.KindAsExpression {
+			tp := c.GetTypeAtLocation(node.Parent)
+			if tp != nil {
+				quickInfo = "module " + node.Text() + "\n" + c.TypeToString(tp)
+			}
+		}
+	}
+	if quickInfo == "" {
 		return lsproto.HoverOrNull{}, nil
 	}
 	hoverRange := l.getLspRangeOfNode(rangeNode, nil, nil)

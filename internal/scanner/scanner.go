@@ -2337,8 +2337,26 @@ func GetScannerForSourceFile(sourceFile *ast.SourceFile, pos int) *Scanner {
 	s.text = sourceFile.Text()
 	s.pos = pos
 	s.languageVariant = sourceFile.LanguageVariant
+	if sourceFile.IsNonTSSource {
+		// Don't try to tokenize non-TS source text (e.g. .nix files).
+		// Just position the scanner at pos with a synthetic identifier token.
+		s.tokenStart = pos
+		if pos < len(s.text) {
+			s.pos = pos + 1
+		}
+		s.token = ast.KindIdentifier
+		return s
+	}
 	s.Scan()
 	return s
+}
+
+// SkipTriviaForFile is like SkipTrivia but returns pos unchanged for non-TS source files.
+func SkipTriviaForFile(sourceFile *ast.SourceFile, pos int) int {
+	if sourceFile.IsNonTSSource {
+		return pos
+	}
+	return SkipTrivia(sourceFile.Text(), pos)
 }
 
 func ScanTokenAtPosition(sourceFile *ast.SourceFile, pos int) ast.Kind {

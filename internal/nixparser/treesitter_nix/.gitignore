@@ -1,0 +1,2 @@
+# Symlink to tree-sitter-nix source — set by flake devShell/preBuild
+upstream

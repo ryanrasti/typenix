@@ -80,15 +80,18 @@ func (l *LanguageService) addNodeOutliningSpans(ctx context.Context, sourceFile 
 		}
 		lastImport := current - 1
 		if lastImport != firstImport {
-			foldingRangeKind := lsproto.FoldingRangeKindImports
-			foldingRange = append(foldingRange, createFoldingRangeFromBounds(
-				ctx,
-				astnav.GetStartOfNode(astnav.FindChildOfKind(statements.Nodes[firstImport],
-					ast.KindImportKeyword, sourceFile), sourceFile, false /*includeJSDoc*/),
-				statements.Nodes[lastImport].End(),
-				foldingRangeKind,
-				sourceFile,
-				l))
+			importKeyword := astnav.FindChildOfKind(statements.Nodes[firstImport],
+				ast.KindImportKeyword, sourceFile)
+			if importKeyword != nil {
+				foldingRangeKind := lsproto.FoldingRangeKindImports
+				foldingRange = append(foldingRange, createFoldingRangeFromBounds(
+					ctx,
+					astnav.GetStartOfNode(importKeyword, sourceFile, false /*includeJSDoc*/),
+					statements.Nodes[lastImport].End(),
+					foldingRangeKind,
+					sourceFile,
+					l))
+			}
 		}
 	}
 

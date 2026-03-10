@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true
+  },
+  "include": [
+    "nix.d.ts",
+    "../../nixpkgs/pkgs/by-name/*/*/package.nix"
+  ]
+}

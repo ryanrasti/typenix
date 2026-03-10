@@ -8270,7 +8270,11 @@ type ImportTypeNode struct {
 	Argument      *TypeNode             // TypeNode
 	Attributes    *ImportAttributesNode // ImportAttributesNode. Optional
 	Qualifier     *EntityName           // EntityName. Optional
-	TypeArguments *NodeList             // NodeList[*TypeNode]. Optional
+	TypeArguments *NodeList // NodeList[*TypeNode]. Optional
+	// NixFailAsAny: when true, unresolved modules return `any` instead of
+	// producing TS2307 ("Cannot find module"). Set by the nix parser for
+	// import type assertions where the path may not resolve.
+	NixFailAsAny bool
 }
 
 func (f *NodeFactory) NewImportTypeNode(isTypeOf bool, argument *TypeNode, attributes *ImportAttributesNode, qualifier *EntityName, typeArguments *NodeList) *Node {
@@ -11052,6 +11056,11 @@ type SourceFile struct {
 	// If this is the SourceFile itself, then this module was "forced"
 	// to be an external module (previously "true").
 	ExternalModuleIndicator *Node
+
+	// IsNonTSSource indicates the source text is not TypeScript/JavaScript.
+	// When true, the scanner should not attempt to tokenize the source text
+	// (e.g. for trivia skipping or token-at-position lookups).
+	IsNonTSSource bool
 
 	// Fields set by binder
 

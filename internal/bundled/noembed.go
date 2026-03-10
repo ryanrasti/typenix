@@ -5,6 +5,7 @@ package bundled
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -42,6 +43,13 @@ var libPath = sync.OnceValue(func() string {
 
 	return dir
 })
+
+func nixLibPath() string {
+	if testing.Testing() {
+		return tspath.NormalizeSlashes(filepath.Join(bundledSourceDir(), "nixlibs"))
+	}
+	return tspath.CombinePaths(executableDir(), "nixlibs")
+}
 
 func IsBundled(path string) bool {
 	return false

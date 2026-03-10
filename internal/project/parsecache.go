@@ -1,8 +1,11 @@
 package project
 
 import (
+	"strings"
+
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/nixparser"
 	"github.com/microsoft/typescript-go/internal/parser"
 	"github.com/zeebo/xxh3"
 )
@@ -31,7 +34,12 @@ func NewParseCache(options RefCountCacheOptions) *ParseCache {
 	return NewRefCountCache(
 		options,
 		func(key ParseCacheKey, fh FileHandle) *ast.SourceFile {
-			file := parser.ParseSourceFile(key.SourceFileParseOptions, fh.Content(), key.ScriptKind)
+			var file *ast.SourceFile
+			if strings.HasSuffix(string(key.FileName), ".nix") {
+				file = nixparser.ParseNixSourceFile(key.SourceFileParseOptions, fh.Content())
+			} else {
+				file = parser.ParseSourceFile(key.SourceFileParseOptions, fh.Content(), key.ScriptKind)
+			}
 			file.Hash = fh.Hash()
 			return file
 		},

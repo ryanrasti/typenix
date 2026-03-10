@@ -3,6 +3,7 @@ package lsconv_test
 import (
 	"testing"
 
+	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/ls/lsconv"
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"gotest.tools/v3/assert"
@@ -78,6 +79,30 @@ func TestFileNameToDocumentURI(t *testing.T) {
 		t.Run(test.fileName, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, lsconv.FileNameToDocumentURI(test.fileName), test.uri)
+		})
+	}
+}
+
+func TestLanguageKindToScriptKind(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		languageID lsproto.LanguageKind
+		want       core.ScriptKind
+	}{
+		{"typescript", core.ScriptKindTS},
+		{"typescriptreact", core.ScriptKindTSX},
+		{"javascript", core.ScriptKindJS},
+		{"javascriptreact", core.ScriptKindJSX},
+		{"json", core.ScriptKindJSON},
+		{"nix", core.ScriptKindTS},
+		{"unknown", core.ScriptKindUnknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.languageID), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, lsconv.LanguageKindToScriptKind(tt.languageID), tt.want)
 		})
 	}
 }

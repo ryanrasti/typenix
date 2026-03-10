@@ -33,7 +33,7 @@ export class SessionManager implements vscode.Disposable {
     }
 
     registerCommands(context: vscode.ExtensionContext): void {
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.restart", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.restart", async () => {
             this.telemetryReporter.sendTelemetryEvent("command.restartLanguageServer");
             if (await this.currentSession?.tryRestartClient(context)) {
                 // Language client was able to restart without a full session restart
@@ -50,7 +50,7 @@ export class SessionManager implements vscode.Disposable {
 
     async restart(context: vscode.ExtensionContext): Promise<void> {
         if (this.currentSession) {
-            this.outputChannel.appendLine("Restarting TypeScript Native Preview...");
+            this.outputChannel.appendLine("Restarting TypeNix...");
             await this.currentSession.dispose();
         }
         this.currentSession = new Session(this.outputChannel, this.traceOutputChannel, this.initializedEventEmitter, this.telemetryReporter);
@@ -112,7 +112,7 @@ class Session implements vscode.Disposable {
         await this.client.start(exe);
         this.disposables.push(setupVersionStatusItem(exe.version));
         this.disposables.push(setupStatusBar());
-        await vscode.commands.executeCommand("setContext", "typescript.native-preview.serverRunning", true);
+        await vscode.commands.executeCommand("setContext", "typenix.serverRunning", true);
     }
 
     tryRestartClient(context: vscode.ExtensionContext): Promise<boolean> {
@@ -122,27 +122,27 @@ class Session implements vscode.Disposable {
     registerCommands(): void {
         this.disposables.push(registerCodeLensShowLocationsCommand());
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.output.focus", () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.output.focus", () => {
             this.outputChannel.show();
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.lsp-trace.focus", () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.lsp-trace.focus", () => {
             this.traceOutputChannel.show();
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.selectVersion", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.selectVersion", async () => {
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.showMenu", showCommands));
+        this.disposables.push(vscode.commands.registerCommand("typenix.showMenu", showCommands));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.reportIssue", () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.reportIssue", () => {
             this.telemetryReporter.sendTelemetryEvent("command.reportIssue");
             vscode.commands.executeCommand("workbench.action.openIssueReporter", {
-                extensionId: "TypeScriptTeam.native-preview",
+                extensionId: "ryanrasti.typenix",
             });
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.dev.runGC", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.dev.runGC", async () => {
             try {
                 await this.client.runGC();
                 vscode.window.showInformationMessage("Garbage collection triggered");
@@ -152,7 +152,7 @@ class Session implements vscode.Disposable {
             }
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.dev.saveHeapProfile", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.dev.saveHeapProfile", async () => {
             const dir = await promptForProfileDirectory();
             if (!dir) return;
             try {
@@ -164,7 +164,7 @@ class Session implements vscode.Disposable {
             }
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.dev.saveAllocProfile", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.dev.saveAllocProfile", async () => {
             const dir = await promptForProfileDirectory();
             if (!dir) return;
             try {
@@ -176,24 +176,24 @@ class Session implements vscode.Disposable {
             }
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.dev.startCPUProfile", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.dev.startCPUProfile", async () => {
             const dir = await promptForProfileDirectory();
             if (!dir) return;
             try {
                 await this.client.startCPUProfile(dir);
-                vscode.commands.executeCommand("setContext", "typescript.native-preview.cpuProfileRunning", true);
+                vscode.commands.executeCommand("setContext", "typenix.cpuProfileRunning", true);
                 vscode.window.showInformationMessage(`CPU profiling started. Profile will be saved to: ${dir}`);
             }
             catch (error) {
                 vscode.window.showErrorMessage(`Failed to start CPU profile: ${error}`);
-                vscode.commands.executeCommand("setContext", "typescript.native-preview.cpuProfileRunning", false);
+                vscode.commands.executeCommand("setContext", "typenix.cpuProfileRunning", false);
             }
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.dev.stopCPUProfile", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.dev.stopCPUProfile", async () => {
             try {
                 const file = await this.client.stopCPUProfile();
-                vscode.commands.executeCommand("setContext", "typescript.native-preview.cpuProfileRunning", false);
+                vscode.commands.executeCommand("setContext", "typenix.cpuProfileRunning", false);
                 vscode.window.showInformationMessage(`CPU profile saved to: ${file}`);
             }
             catch (error) {
@@ -201,12 +201,12 @@ class Session implements vscode.Disposable {
             }
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.initializeAPIConnection", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.initializeAPIConnection", async () => {
             const result = await this.client.initializeAPISession();
             return result.pipe;
         }));
 
-        this.disposables.push(vscode.commands.registerCommand("typescript.native-preview.initializeAPIConnection.ui", async () => {
+        this.disposables.push(vscode.commands.registerCommand("typenix.initializeAPIConnection.ui", async () => {
             try {
                 const result = await this.client.initializeAPISession();
                 const copy = await vscode.window.showInformationMessage(`API session initialized. Listening on: ${result.pipe}`, "Copy");
@@ -222,8 +222,8 @@ class Session implements vscode.Disposable {
     }
 
     async dispose(): Promise<void> {
-        await vscode.commands.executeCommand("setContext", "typescript.native-preview.serverRunning", false);
-        await vscode.commands.executeCommand("setContext", "typescript.native-preview.cpuProfileRunning", false);
+        await vscode.commands.executeCommand("setContext", "typenix.serverRunning", false);
+        await vscode.commands.executeCommand("setContext", "typenix.cpuProfileRunning", false);
         await Promise.all(this.disposables.map(d => d.dispose()));
     }
 }
@@ -232,33 +232,33 @@ async function showCommands(): Promise<void> {
     const commands: readonly { label: string; description: string; command: string; }[] = [
         {
             label: "$(refresh) Restart Server",
-            description: "Restart the TypeScript Native Preview language server",
-            command: "typescript.native-preview.restart",
+            description: "Restart the TypeNix language server",
+            command: "typenix.restart",
         },
         {
             label: "$(output) Show TS Server Log",
-            description: "Show the TypeScript Native Preview server log",
-            command: "typescript.native-preview.output.focus",
+            description: "Show the TypeNix server log",
+            command: "typenix.output.focus",
         },
         {
             label: "$(debug-console) Show LSP Messages",
             description: "Show the LSP communication trace",
-            command: "typescript.native-preview.lsp-trace.focus",
+            command: "typenix.lsp-trace.focus",
         },
         {
             label: "$(report) Report Issue",
-            description: "Report an issue with TypeScript Native Preview",
-            command: "typescript.native-preview.reportIssue",
+            description: "Report an issue with TypeNix",
+            command: "typenix.reportIssue",
         },
         {
-            label: "$(stop-circle) Disable TypeScript Native Preview",
+            label: "$(stop-circle) Disable TypeNix",
             description: "Switch back to the built-in TypeScript extension",
-            command: "typescript.native-preview.disable",
+            command: "typenix.disable",
         },
     ];
 
     const selected = await vscode.window.showQuickPick(commands, {
-        placeHolder: "TypeScript Native Preview Commands",
+        placeHolder: "TypeNix Commands",
     });
 
     if (selected) {

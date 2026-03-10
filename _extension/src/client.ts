@@ -130,7 +130,7 @@ export class Client implements vscode.Disposable {
         });
 
         // Get pprofDir
-        const config = vscode.workspace.getConfiguration("typescript.native-preview");
+        const config = vscode.workspace.getConfiguration("typenix");
         const pprofDir = config.get<string>("pprofDir");
         const pprofArgs = pprofDir ? ["--pprofDir", pprofDir] : [];
 
@@ -163,8 +163,8 @@ export class Client implements vscode.Disposable {
         };
 
         this.client = new LanguageClient(
-            "typescript.native-preview",
-            "typescript.native-preview-lsp",
+            "typenix",
+            "typenix-lsp",
             serverOptions,
             this.clientOptions,
         );
@@ -365,7 +365,7 @@ class ReportingErrorHandler implements ErrorHandler {
         if (resultingAction === CloseAction.DoNotRestart) {
             return {
                 action: resultingAction,
-                message: `The typescript.native-preview-lsp server crashed ${this.maxRestartCount + 1} times in the last 3 minutes. The server will not be restarted. See the output for more information.`,
+                message: `The typenix-lsp server crashed ${this.maxRestartCount + 1} times in the last 3 minutes. The server will not be restarted. See the output for more information.`,
             };
         }
 

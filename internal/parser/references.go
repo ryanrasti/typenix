@@ -8,6 +8,12 @@ import (
 	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
+// CollectExternalModuleReferences populates the SourceFile's Imports() list
+// by scanning statements for import/export declarations and dynamic imports.
+func CollectExternalModuleReferences(file *ast.SourceFile) {
+	collectExternalModuleReferences(file)
+}
+
 func collectExternalModuleReferences(file *ast.SourceFile) {
 	for _, node := range file.Statements.Nodes {
 		collectModuleReferences(file, node, false /*inAmbientModule*/)

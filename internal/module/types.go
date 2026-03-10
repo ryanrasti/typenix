@@ -111,6 +111,7 @@ const (
 	extensionsJavaScript
 	extensionsDeclaration
 	extensionsJson
+	extensionsNix
 
 	extensionsImplementationFiles = extensionsTypeScript | extensionsJavaScript
 )
@@ -129,6 +130,9 @@ func (e extensions) String() string {
 	if e&extensionsJson != 0 {
 		result = append(result, "JSON")
 	}
+	if e&extensionsNix != 0 {
+		result = append(result, "Nix")
+	}
 	return strings.Join(result, ", ")
 }
 
@@ -145,6 +149,9 @@ func (e extensions) Array() []string {
 	}
 	if e&extensionsJson != 0 {
 		result = append(result, tspath.ExtensionJson)
+	}
+	if e&extensionsNix != 0 {
+		result = append(result, tspath.ExtensionNix)
 	}
 	return result
 }

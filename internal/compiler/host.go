@@ -1,9 +1,12 @@
 package compiler
 
 import (
+	"strings"
+
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/diagnostics"
+	"github.com/microsoft/typescript-go/internal/nixparser"
 	"github.com/microsoft/typescript-go/internal/parser"
 	"github.com/microsoft/typescript-go/internal/tsoptions"
 	"github.com/microsoft/typescript-go/internal/tspath"
@@ -79,6 +82,9 @@ func (h *compilerHost) GetSourceFile(opts ast.SourceFileParseOptions) *ast.Sourc
 	text, ok := h.FS().ReadFile(opts.FileName)
 	if !ok {
 		return nil
+	}
+	if strings.HasSuffix(opts.FileName, ".nix") {
+		return nixparser.ParseNixSourceFile(opts, text)
 	}
 	return parser.ParseSourceFile(opts, text, core.GetScriptKindFromFileName(opts.FileName))
 }

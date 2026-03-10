@@ -7,6 +7,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/diagnostics"
 	"github.com/microsoft/typescript-go/internal/printer"
 	"github.com/microsoft/typescript-go/internal/scanner"
+	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
 type SymbolTrackerImpl struct {
@@ -104,6 +105,12 @@ func (s *SymbolTrackerImpl) ReportNonlocalAugmentation(containingFile *ast.Sourc
 func (s *SymbolTrackerImpl) ReportPrivateInBaseOfClassExpression(propertyName string) {
 	location := s.errorLocation()
 	if location != nil {
+		// Nix's class transform uses #private fields for let-bindings to avoid
+		// name conflicts with attrset members. These are implementation details,
+		// not part of the public API — suppress TS4094 for .nix source files.
+		if sf := ast.GetSourceFileOfNode(location); sf != nil && tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+			return
+		}
 		diag := createDiagnosticForNode(location, diagnostics.Property_0_of_exported_anonymous_class_type_may_not_be_private_or_protected, propertyName)
 		if ast.IsVariableDeclaration(location.Parent) {
 			related := createDiagnosticForNode(location, diagnostics.Add_a_type_annotation_to_the_variable_0, s.errorDeclarationNameWithFallback())

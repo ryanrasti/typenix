@@ -787,6 +787,7 @@ type Checker struct {
 	antecedentTypes                             []*Type
 	flowAnalysisDisabled                        bool
 	flowInvocationCount                         int
+	flowReferenceDepth                          int
 	flowTypeCache                               map[*ast.Node]*Type
 	lastFlowNode                                *ast.FlowNode
 	lastFlowNodeReachable                       bool
@@ -1814,6 +1815,11 @@ func (c *Checker) checkResolvedBlockScopedVariable(result *ast.Symbol, errorLoca
 		// constructor functions aren't block scoped
 		return
 	}
+	// Nix let bindings are order-independent (like Haskell's let/where),
+	// so "used before declaration" is not an error for .nix files.
+	if sf := ast.GetSourceFileOfNode(errorLocation); sf != nil && tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+		return
+	}
 	// Block-scoped variables cannot be used before their definition
 	declaration := core.Find(result.Declarations, func(d *ast.Node) bool {
 		return ast.IsBlockOrCatchScoped(d) || ast.IsClassLike(d) || ast.IsEnumDeclaration(d)
@@ -2597,7 +2603,12 @@ func (c *Checker) checkParameter(node *ast.Node) {
 			c.error(node, diagnostics.A_constructor_cannot_have_a_this_parameter)
 		}
 		if ast.IsArrowFunction(fn) {
-			c.error(node, diagnostics.An_arrow_function_cannot_have_a_this_parameter)
+			// [nix] Nix lambdas like `this: body` are transpiled as arrow functions
+			// with a parameter named "this". In JS, arrow functions can't have a
+			// `this` parameter, but for .nix files this is a regular identifier.
+			if sf := ast.GetSourceFileOfNode(node); sf == nil || !tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+				c.error(node, diagnostics.An_arrow_function_cannot_have_a_this_parameter)
+			}
 		}
 		if ast.IsAccessor(fn) {
 			c.error(node, diagnostics.X_get_and_set_accessors_cannot_declare_this_parameters)
@@ -2886,7 +2897,7 @@ func (c *Checker) checkTypeReferenceNode(node *ast.Node) {
 			// If there was a token between the type name and the type arguments, check if it was a DotToken
 			sourceFile := ast.GetSourceFileOfNode(node)
 			if scanner.ScanTokenAtPosition(sourceFile, data.TypeName.End()) == ast.KindDotToken {
-				c.grammarErrorAtPos(node, scanner.SkipTrivia(sourceFile.Text(), data.TypeName.End()), 1, diagnostics.JSDoc_types_can_only_be_used_inside_documentation_comments)
+				c.grammarErrorAtPos(node, scanner.SkipTriviaForFile(sourceFile, data.TypeName.End()), 1, diagnostics.JSDoc_types_can_only_be_used_inside_documentation_comments)
 			}
 		}
 	}
@@ -4043,7 +4054,7 @@ func (c *Checker) checkWithStatement(node *ast.Node) {
 	c.checkExpression(node.Expression())
 	sourceFile := ast.GetSourceFileOfNode(node)
 	if !c.hasParseDiagnostics(sourceFile) {
-		start := scanner.SkipTrivia(sourceFile.Text(), node.Pos())
+		start := scanner.SkipTriviaForFile(sourceFile, node.Pos())
 		end := node.Statement().Pos()
 		c.grammarErrorAtPos(sourceFile.AsNode(), start, end-start, diagnostics.The_with_statement_is_not_supported_All_symbols_in_a_with_block_will_have_type_any)
 	}
@@ -8385,10 +8396,13 @@ func (c *Checker) resolveCallExpression(node *ast.Node, candidatesOutArray *[]*S
 		} else {
 			var relatedInformation *ast.Diagnostic
 			if len(node.Arguments()) == 1 {
-				text := ast.GetSourceFileOfNode(node).Text()
-				options := scanner.SkipTriviaOptions{StopAfterLineBreak: true}
-				if stringutil.IsLineBreak(rune(text[scanner.SkipTriviaEx(text, node.Expression().End(), &options)-1])) {
-					relatedInformation = createDiagnosticForNode(node.Expression(), diagnostics.Are_you_missing_a_semicolon)
+				sf := ast.GetSourceFileOfNode(node)
+				if !sf.IsNonTSSource {
+					text := sf.Text()
+					options := scanner.SkipTriviaOptions{StopAfterLineBreak: true}
+					if stringutil.IsLineBreak(rune(text[scanner.SkipTriviaEx(text, node.Expression().End(), &options)-1])) {
+						relatedInformation = createDiagnosticForNode(node.Expression(), diagnostics.Are_you_missing_a_semicolon)
+					}
 				}
 			}
 			c.invocationError(node.Expression(), apparentType, SignatureKindCall, relatedInformation)
@@ -9638,7 +9652,7 @@ func (c *Checker) getArgumentArityError(node *ast.Node, signatures []*Signature,
 			return diagnostic
 		}
 		sourceFile := ast.GetSourceFileOfNode(node)
-		pos := scanner.SkipTrivia(sourceFile.Text(), args[maxCount].Pos())
+		pos := scanner.SkipTriviaForFile(sourceFile, args[maxCount].Pos())
 		end := args[len(args)-1].End()
 		if end == pos {
 			end++
@@ -10389,7 +10403,7 @@ func (c *Checker) getInstantiationExpressionType(exprType *Type, node *ast.Node)
 	}
 	if errorType != nil {
 		sourceFile := ast.GetSourceFileOfNode(node)
-		loc := core.NewTextRange(scanner.SkipTrivia(sourceFile.Text(), typeArguments.Pos()), typeArguments.End())
+		loc := core.NewTextRange(scanner.SkipTriviaForFile(sourceFile, typeArguments.Pos()), typeArguments.End())
 		c.diagnostics.Add(ast.NewDiagnostic(sourceFile, loc, diagnostics.Type_0_has_no_signatures_for_which_the_type_argument_list_is_applicable, c.TypeToString(errorType)))
 	}
 	return result
@@ -10837,7 +10851,10 @@ func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 			return c.convertAutoToAny(flowType)
 		}
 	} else if !assumeInitialized && !c.containsUndefinedType(t) && c.containsUndefinedType(flowType) {
-		c.error(node, diagnostics.Variable_0_is_used_before_being_assigned, c.symbolToString(symbol))
+		// Nix let/rec bindings are order-independent, so forward references are valid.
+		if sf := ast.GetSourceFileOfNode(node); sf == nil || !tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+			c.error(node, diagnostics.Variable_0_is_used_before_being_assigned, c.symbolToString(symbol))
+		}
 		// Return the declared type to reduce follow-on errors
 		return t
 	}
@@ -11906,7 +11923,7 @@ func (c *Checker) classDeclarationExtendsNull(classDecl *ast.Node) bool {
 func (c *Checker) checkAssertion(node *ast.Node, checkMode CheckMode) *Type {
 	if node.Kind == ast.KindTypeAssertionExpression {
 		if c.shouldCheckErasableSyntax(node) {
-			c.diagnostics.Add(ast.NewDiagnostic(ast.GetSourceFileOfNode(node), core.NewTextRange(scanner.SkipTrivia(ast.GetSourceFileOfNode(node).Text(), node.Pos()), node.Expression().Pos()), diagnostics.This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled))
+			c.diagnostics.Add(ast.NewDiagnostic(ast.GetSourceFileOfNode(node), core.NewTextRange(scanner.SkipTriviaForFile(ast.GetSourceFileOfNode(node), node.Pos()), node.Expression().Pos()), diagnostics.This_syntax_is_not_allowed_when_erasableSyntaxOnly_is_enabled))
 		}
 	}
 	typeNode := node.Type()
@@ -12089,9 +12106,13 @@ func (c *Checker) checkBinaryLikeExpression(left *ast.Node, operatorToken *ast.N
 		// control flow analysis it is possible for operands to temporarily have narrower types, and those narrower
 		// types may cause the operands to not be comparable. We don't want such errors reported (see #46475).
 		if checkMode&CheckModeTypeOnly == 0 {
+			// Nix uses deep/structural equality for ==, so this JS-specific
+			// diagnostic does not apply to .nix files.
 			if isLiteralExpressionOfObject(left) || isLiteralExpressionOfObject(right) {
-				eqType := operator == ast.KindEqualsEqualsToken || operator == ast.KindEqualsEqualsEqualsToken
-				c.error(errorNode, diagnostics.This_condition_will_always_return_0_since_JavaScript_compares_objects_by_reference_not_value, core.IfElse(eqType, "false", "true"))
+				if sf := ast.GetSourceFileOfNode(errorNode); sf == nil || !tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+					eqType := operator == ast.KindEqualsEqualsToken || operator == ast.KindEqualsEqualsEqualsToken
+					c.error(errorNode, diagnostics.This_condition_will_always_return_0_since_JavaScript_compares_objects_by_reference_not_value, core.IfElse(eqType, "false", "true"))
+				}
 			}
 			c.checkNaNEquality(errorNode, operator, left, right)
 			c.reportOperatorErrorUnless(leftType, operator, rightType, errorNode, func(left *Type, right *Type) bool {
@@ -12143,7 +12164,7 @@ func (c *Checker) checkBinaryLikeExpression(left *ast.Node, operatorToken *ast.N
 	case ast.KindCommaToken:
 		if !c.compilerOptions.AllowUnreachableCode.IsTrue() && c.isSideEffectFree(left) && !c.isIndirectCall(left.Parent) {
 			sf := ast.GetSourceFileOfNode(left)
-			start := scanner.SkipTrivia(sf.Text(), left.Pos())
+			start := scanner.SkipTriviaForFile(sf, left.Pos())
 			isInDiag2657 := core.Some(sf.Diagnostics(), func(d *ast.Diagnostic) bool {
 				if d.Code() != diagnostics.JSX_expressions_must_have_one_parent_element.Code() {
 					return false
@@ -14743,6 +14764,23 @@ func (c *Checker) resolveExternalModule(location *ast.Node, moduleReference stri
 		sourceFile = c.program.GetSourceFileForResolvedModule(resolvedModule.ResolvedFileName)
 	}
 
+	// Nix fallback: for relative .nix paths, resolve directly against the
+	// program's file map. The file is already loaded via tsconfig include
+	// (**/*.nix), so we don't need the module resolver — just compute the
+	// absolute path and look it up.
+	if sourceFile == nil && strings.HasSuffix(moduleReference, ".nix") && len(moduleReference) > 0 && (moduleReference[0] == '.' || moduleReference[0] == '/') {
+		dir := tspath.GetDirectoryPath(importingSourceFile.FileName())
+		resolved := tspath.NormalizePath(tspath.CombinePaths(dir, moduleReference))
+		sourceFile = c.program.GetSourceFile(resolved)
+		// Directory paths: ./lib/default.nix was appended by the nix parser,
+		// but also try without /default.nix in case the path was already a file.
+		if sourceFile == nil && strings.HasSuffix(moduleReference, "/default.nix") {
+			withoutDefault := strings.TrimSuffix(moduleReference, "/default.nix") + ".nix"
+			resolved2 := tspath.NormalizePath(tspath.CombinePaths(dir, withoutDefault))
+			sourceFile = c.program.GetSourceFile(resolved2)
+		}
+	}
+
 	if sourceFile != nil {
 		// If there's a resolutionDiagnostic we need to report it even if a sourceFile is found.
 		if resolutionDiagnostic != nil {
@@ -14959,7 +14997,7 @@ func (c *Checker) resolveExternalModule(location *ast.Node, moduleReference stri
 }
 
 func resolutionExtensionIsTSOrJson(ext string) bool {
-	return tspath.ExtensionIsTs(ext) || ext == tspath.ExtensionJson
+	return tspath.ExtensionIsTs(ext) || ext == tspath.ExtensionJson || ext == tspath.ExtensionNix
 }
 
 func (c *Checker) getSuggestedImportSource(moduleReference string, tsExtension string, mode core.ResolutionMode) string {
@@ -18285,7 +18323,11 @@ func (c *Checker) reportCircularityError(symbol *ast.Symbol) *Type {
 		}
 		// Check if variable has initializer that circularly references the variable itself
 		if c.noImplicitAny && (!ast.IsParameter(declaration) || declaration.Initializer() != nil) {
-			c.error(symbol.ValueDeclaration, diagnostics.X_0_implicitly_has_type_any_because_it_does_not_have_a_type_annotation_and_is_referenced_directly_or_indirectly_in_its_own_initializer, c.symbolToString(symbol))
+			// Nix let-bindings are inherently lazy and allow circular references
+			// (e.g. `let self = rattrs self;`). Suppress TS7022 for .nix files.
+			if sf := ast.GetSourceFileOfNode(declaration); sf == nil || !tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+				c.error(symbol.ValueDeclaration, diagnostics.X_0_implicitly_has_type_any_because_it_does_not_have_a_type_annotation_and_is_referenced_directly_or_indirectly_in_its_own_initializer, c.symbolToString(symbol))
+			}
 		}
 	} else if symbol.Flags&ast.SymbolFlagsAlias != 0 {
 		node := c.getDeclarationOfAliasSymbol(symbol)
@@ -19484,7 +19526,12 @@ func (c *Checker) getReturnTypeOfSignature(sig *Signature) *Type {
 		if sig.declaration != nil {
 			typeNode := sig.declaration.Type()
 			if typeNode != nil {
-				c.error(typeNode, diagnostics.Return_type_annotation_circularly_references_itself)
+				// Nix's lazy evaluation naturally produces circular return types.
+				// e.g. callLibs passes { lib = self } through imports that depend
+				// on lib's type. The circularity resolves at nix runtime via laziness.
+				if sf := ast.GetSourceFileOfNode(sig.declaration); sf == nil || !tspath.FileExtensionIs(sf.FileName(), tspath.ExtensionNix) {
+					c.error(typeNode, diagnostics.Return_type_annotation_circularly_references_itself)
+				}
 			} else if c.noImplicitAny {
 				name := ast.GetNameOfDeclaration(sig.declaration)
 				if name != nil {
@@ -23974,8 +24021,13 @@ func (c *Checker) getTypeFromImportTypeNode(node *ast.Node) *Type {
 		}
 		targetMeaning := core.IfElse(n.IsTypeOf, ast.SymbolFlagsValue, ast.SymbolFlagsType)
 		// TODO: Future work: support unions/generics/whatever via a deferred import-type
-		innerModuleSymbol := c.resolveExternalModuleName(node, n.Argument.AsLiteralTypeNode().Literal, false /*ignoreErrors*/)
+		innerModuleSymbol := c.resolveExternalModuleName(node, n.Argument.AsLiteralTypeNode().Literal, n.NixFailAsAny /*ignoreErrors*/)
 		if innerModuleSymbol == nil {
+			if n.NixFailAsAny {
+				// Nix path phantom type: unresolved module gracefully degrades to any.
+				links.resolvedType = c.anyType
+				return links.resolvedType
+			}
 			c.symbolNodeLinks.Get(node).resolvedSymbol = c.unknownSymbol
 			links.resolvedType = c.errorType
 			return links.resolvedType

@@ -1516,7 +1516,22 @@ func getReferenceAtPosition(sourceFile *ast.SourceFile, position int, program *c
 	}
 
 	node := astnav.GetTouchingToken(sourceFile, position)
-	if !isModuleSpecifierLike(node) || !tspath.IsExternalModuleNameRelative(node.Text()) {
+
+	// For .nix files, path expressions (e.g. ./foo.nix) are emitted as
+	// "string" as string & { readonly __import: typeof import("./foo.nix")["default"] }
+	// The string literal is inside an AsExpression, not an import declaration,
+	// so isModuleSpecifierLike won't match. Detect it by checking the parent.
+	if !isModuleSpecifierLike(node) {
+		if !ast.IsStringLiteralLike(node) || !tspath.FileExtensionIs(sourceFile.FileName(), tspath.ExtensionNix) {
+			return nil
+		}
+		// Must be a .nix path phantom type (StringLiteral inside AsExpression)
+		if node.Parent == nil || node.Parent.Kind != ast.KindAsExpression {
+			return nil
+		}
+	}
+
+	if !tspath.IsExternalModuleNameRelative(node.Text()) {
 		return nil
 	}
 
@@ -1531,6 +1546,21 @@ func getReferenceAtPosition(sourceFile *ast.SourceFile, position int, program *c
 			fileName:   fileName,
 			reference:  nil,
 			unverified: verifiedFileName != "",
+		}
+	}
+
+	// Nix fallback: resolve relative .nix paths directly from the program's
+	// file map (files already loaded via tsconfig include).
+	if strings.HasSuffix(node.Text(), ".nix") && tspath.IsExternalModuleNameRelative(node.Text()) {
+		dir := tspath.GetDirectoryPath(sourceFile.FileName())
+		resolved := tspath.NormalizePath(tspath.CombinePaths(dir, node.Text()))
+		if file := program.GetSourceFile(resolved); file != nil {
+			return &refInfo{
+				file:       file,
+				fileName:   resolved,
+				reference:  nil,
+				unverified: false,
+			}
 		}
 	}
 

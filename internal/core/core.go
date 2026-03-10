@@ -511,6 +511,8 @@ func GetScriptKindFromFileName(fileName string) ScriptKind {
 			return ScriptKindTSX
 		case tspath.ExtensionJson:
 			return ScriptKindJSON
+		case ".nix":
+			return ScriptKindTS
 		}
 	}
 	return ScriptKindUnknown

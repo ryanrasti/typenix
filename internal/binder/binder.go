@@ -1284,6 +1284,12 @@ func (b *Binder) lookupName(name string, container *ast.Node) *ast.Symbol {
 // check for reserved words used as identifiers in strict mode code, as well as `yield` or `await` in
 // [Yield] or [Await] contexts, respectively.
 func (b *Binder) checkContextualIdentifier(node *ast.Node) {
+	// [nix] Nix allows any identifier including JS reserved words (throw, import,
+	// package, etc.) as variable names. Since we construct the AST programmatically
+	// from .nix files, skip the strict-mode reserved word check entirely.
+	if tspath.FileExtensionIs(b.file.FileName(), tspath.ExtensionNix) {
+		return
+	}
 	// Report error only if there are no parse errors in file
 	if len(b.file.Diagnostics()) == 0 && node.Flags&ast.NodeFlagsAmbient == 0 && node.Flags&ast.NodeFlagsJSDoc == 0 && !ast.IsIdentifierName(node) {
 		// strict mode identifiers
@@ -1432,6 +1438,10 @@ func isEvalOrArgumentsIdentifier(node *ast.Node) bool {
 }
 
 func (b *Binder) checkStrictModeEvalOrArguments(contextNode *ast.Node, name *ast.Node) {
+	// [nix] Nix allows `eval` and `arguments` as regular identifiers.
+	if tspath.FileExtensionIs(b.file.FileName(), tspath.ExtensionNix) {
+		return
+	}
 	if name != nil && isEvalOrArgumentsIdentifier(name) {
 		// We check first if the name is inside class declaration or class expression; if so give explicit message
 		// otherwise report generic error message.

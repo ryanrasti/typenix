@@ -1,79 +1,137 @@
-# TypeScript 7
+# TypeNix
 
-[Not sure what this is? Read the announcement post!](https://devblogs.microsoft.com/typescript/typescript-native-port/)
+Full TypeScript-grade typing for the Nix language — autocomplete, type errors,
+hover, go-to-definition — directly in `.nix` files with no transpilation step.
 
-## Preview
+**Parses and type-checks all 42,298 nixpkgs files in 13 seconds without crashing -- and where types exist or can be automatically inferred by TypeScript, they're correct.**
 
-A preview build is available on npm as [`@typescript/native-preview`](https://www.npmjs.com/package/@typescript/native-preview).
+## Example
 
-```sh
-npm install @typescript/native-preview
-npx tsgo # Use this as you would tsc.
-```
+```nix
+# @ts: { lib: Lib; stdenv: Stdenv; [key: string]: any }
+{ lib, stdenv }:
 
-A preview VS Code extension is [available on the VS Code marketplace](https://marketplace.visualstudio.com/items?itemName=TypeScriptTeam.native-preview).
+let
+  version = lib.concatStringsSep "." [ "1" "0" "0" ];
+  isLinux = stdenv.hostPlatform.isLinux;
+  greeting = lib.optionalString isLinux "Hello from Linux!";
 
-To use this, set this in your VS Code settings:
-
-```json
-{
-    "typescript.experimental.useTsgo": true
+  # ❌ error TS2345: Argument of type 'number' is not assignable
+  #    to parameter of type 'boolean'.
+  bad = lib.optionalString 42 "oops";
+in
+stdenv.mkDerivation {
+  pname = "example";
+  inherit version;
+  src = ./.;
 }
 ```
 
-## What Works So Far?
+See [examples/starter/](./examples/starter/) for a runnable project.
 
-This is still a work in progress and is not yet at full feature parity with TypeScript. Bugs may exist. Please check this list carefully before logging a new issue or assuming an intentional change.
+## Installation
 
-| Feature | Status | Notes |
-|---------|--------|-------|
-| Program creation | done | Same files and module resolution as TS 6.0. Not all resolution modes supported yet. |
-| Parsing/scanning | done | Exact same syntax errors as TS 6.0 |
-| Commandline and `tsconfig.json` parsing | done | Done, though `tsconfig` errors may not be as helpful. |
-| Type resolution | done | Same types as TS 6.0. |
-| Type checking | done | Same errors, locations, and messages as TS 6.0. Types printback in errors may display differently. |
-| JavaScript-specific inference and JSDoc | in progress | Mostly complete, but intentionally lacking some features. Declaration emit not complete. |
-| JSX | done | - |
-| Declaration emit | in progress | Most common features are in place, but some edge cases and feature flags are still unhandled. |
-| Emit (JS output) | in progress | `target: esnext` well-supported, other targets may have gaps. |
-| Watch mode | prototype | Watches files and rebuilds, but no incremental rechecking. Not optimized. |
-| Build mode / project references | done | - |
-| Incremental build | done | - |
-| Language service (LSP) | in progress | Most functionality. More features coming soon. |
-| API | not ready | - |
+VSCode extension:
+```sh
+code --install-extension $(nix build github:ryanrasti/typenix#vscode-extension --print-out-paths)/typenix.vsix
+```
 
-Definitions:
+Run directly:
+```sh
+nix run github:ryanrasti/typenix -- --noEmit
+```
 
- * **done** aka "believed done": We're not currently aware of any deficits or major left work to do. OK to log bugs
- * **in progress**: currently being worked on; some features may work and some might not. OK to log panics, but nothing else please
- * **prototype**: proof-of-concept only; do not log bugs
- * **not ready**: either haven't even started yet, or far enough from ready that you shouldn't bother messing with it yet
+## How It Works
 
-## Other Notes
+TypeNix is a fork of [tsgo](https://github.com/microsoft/typescript-go)
+(the TypeScript compiler in Go). When it encounters a `.nix` file:
 
-Long-term, we expect that this repo and its contents will be merged into `microsoft/TypeScript`.
-As a result, the repo and issue tracker for typescript-go will eventually be closed, so treat discussions/issues accordingly.
+1. [tree-sitter-nix](https://github.com/nix-community/tree-sitter-nix) parses it
+2. The tree-sitter AST is converted into the same TypeScript AST nodes that the TS parser produces
+3. The standard TypeScript binder, checker, and LSP work essentially unchanged
 
-For a list of intentional changes with respect to TypeScript 6.0, see CHANGES.md.
+```
+.nix file → tree-sitter-nix → TS AST → binder → checker → LSP
+.ts file  → TS scanner/parser → TS AST → binder → checker → LSP
+                                  ↑
+                        same types, same pipeline
+```
+
+The result: the full TypeScript type system applied to Nix — with special handling for:
+- **Fixed-point/overrides**: `class` annotation converts `(self: { ... })` patterns
+  into a TypeScript class, with full self-referential typing
+- **Existing `::` type annotations** from nixpkgs `lib/` automatically parsed and used
+- **`./foo.nix` paths** carry their import type, are hoverable and followable via LSP
+- **Bundled types** for `Lib`, `Stdenv`, `Platform`, `Derivation`, and all `pkgs/by-name` packages
+
+## Type Annotations
+
+Use `# @ts:` comments to annotate nix expressions with TypeScript types:
+
+```nix
+# @ts: { lib: Lib; stdenv: Stdenv; [key: string]: any }
+{ lib, stdenv }:
+```
+
+Available types (no imports needed):
+- `Nixpkgs` — top-level pkgs object
+- `Lib` — all nixpkgs lib functions (`lib.concatStringsSep`, `lib.optionalString`, etc.)
+- `Stdenv` — `mkDerivation`, `hostPlatform`, `cc`, etc.
+- `Platform` — `isLinux`, `isDarwin`, `system`, etc.
+- `Derivation` — standard derivation output type
+
+## Building
+
+```sh
+nix build .#typenix           # CLI binary
+nix build .#vscode-extension  # VS Code extension (includes binary)
+```
+
+## Current State
+
+TypeNix is a proof of concept. It is usable on real nix/nixpkgs code:
+
+- Typing for builtins, `lib`, `stdenv.mkDerivation`, `import`, many packages on the `Nixpkgs`
+  type
+- ~50 type errors remaining in nixpkgs itself (down from thousands)
+- Fixed-point self-references translated as TypeScript classes allowing for
+  typed self-reference
+- VS Code extension with hover, go-to-definition, autocomplete
+
+Limitations:
+- Many places in nixpkgs need explicit typing to be useful (right now they are implicitly
+  `any`)
+- `noImplicitAny: false` in tsconfig.json: ~1k suppressed errors from circular references
+  and variations on the fixed-point structure
+- `pkgs/by-name` entries are autogenerated — fine-grained types require actually
+  typing the individual files
+
+The above are known, scoped, fixable problems.
 
 ## Contributing
 
-This project welcomes contributions and suggestions.  Most contributions require you to agree to a
-Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
-the rights to use your contribution. For details, visit [Contributor License Agreements](https://cla.opensource.microsoft.com).
+The best place to start are PRs for the above or other ergonomic fixes. PRs should be:
+- Tested
+- Scoped to a single fix / feature
 
-When you submit a pull request, a CLA bot will automatically determine whether you need to provide
-a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions
-provided by the bot. You will only need to do this once across all repos using our CLA.
+Issues without an accompanying PR are handled on a best-effort basis.
 
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
-For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or
-contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+## Why
 
-## Trademarks
+Nix (the model) vs. Nix (the language):
+- **Nix (the model)**: the only sane way to handle system dependencies. 100% the right approach.
+- **Nix (the language)**: a bespoke runtime that served the model well, but suffers from a lack
+  of modern tooling and is unfamiliar to most developers.
 
-This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
-trademarks or logos is subject to and must follow
-[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/legal/intellectualproperty/trademarks/usage/general).
-Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
-Any use of third-party trademarks or logos are subject to those third-party's policies.
+Nix (the language) is holding Nix (the model) back from widespread adoption. TypeNix is
+a step to unleash it.
+
+## What's Next
+
+TypeNix is the first step in unifying the best of the Nix and TypeScript ecosystems.
+If you are interested [follow on X](https://x.com/ryantypes) or
+[Github](https://github.com/ryanrasti/exoagent).
+
+## License
+
+Apache-2.0 (inherited from [typescript-go](https://github.com/microsoft/typescript-go))
