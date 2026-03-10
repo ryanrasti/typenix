@@ -5,6 +5,8 @@ hover, go-to-definition — directly in `.nix` files with no transpilation step.
 
 **Parses and type-checks all 42,298 nixpkgs files in 13 seconds without crashing -- and where types exist or can be automatically inferred by TypeScript, they're correct.**
 
+![TypeNix demo](demo.gif)
+
 ## Example
 
 ```nix
@@ -38,6 +40,9 @@ code --install-extension $(nix build github:ryanrasti/typenix#vscode-extension -
 
 Run directly:
 ```sh
+# needs a tsconfig.json pointing at your .nix files
+echo '{"include": ["**/*.nix"]}' > tsconfig.json
+
 nix run github:ryanrasti/typenix -- --noEmit
 ```
 
