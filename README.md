@@ -33,12 +33,38 @@ See [examples/starter/](./examples/starter/) for a runnable project.
 
 ## Installation
 
-VSCode extension:
+#### VSCode extension:
 ```sh
 code --install-extension $(nix build github:ryanrasti/typenix#vscode-extension --print-out-paths)/typenix.vsix
 ```
 
-Run directly:
+#### Neovim:
+Put this in `lsp/typenix.lua` at the root of your Neovim config:
+```lua
+---@type vim.lsp.Config
+return {
+	cmd = function(dispatchers)
+		local cmd = "typenix"
+		return vim.lsp.rpc.start({ cmd, "--lsp", "--stdio" }, dispatchers)
+	end,
+	root_markers = { "flake.nix", ".git" },
+	filetypes = {
+		"nix",
+		"nixts",
+	},
+}
+```
+Then enable it as any other lsp. For `nixts` filetype for `.nix.d.ts` files:
+```lua
+vim.filetype.add({
+	pattern = {
+		[".*/*.nix.d.ts"] = "nixts",
+	},
+})
+vim.treesitter.language.register("typescript", { "nixts" })
+```
+
+#### Run directly:
 ```sh
 # needs a tsconfig.json pointing at your .nix files
 echo '{"include": ["**/*.nix"]}' > tsconfig.json
