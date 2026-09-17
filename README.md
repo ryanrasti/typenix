@@ -111,6 +111,18 @@ Available types (no imports needed):
 - `Platform` — `isLinux`, `isDarwin`, `system`, etc.
 - `Derivation` — standard derivation output type
 
+A function type annotates both sides of a lambda: its parameter and its return
+value. With the return type known, TypeScript checks the returned attrset the way
+it checks any object literal, so an unknown attribute is an error:
+
+```nix
+# @ts: (args: { lib: Lib; [key: string]: any }) => { enable?: boolean }
+{ lib, ... }: { enabel = true; }   # error TS2561: 'enabel' does not exist ... Did you mean 'enable'?
+```
+
+A bare type name that resolves to a function type works the same way
+(`# @ts: MyModule`).
+
 ## Building
 
 ```sh
