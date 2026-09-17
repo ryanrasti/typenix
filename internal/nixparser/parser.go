@@ -53,8 +53,9 @@ func ParseNixSourceFile(opts ast.SourceFileParseOptions, sourceText string) *ast
 	}
 
 	c := &converter{
-		factory: &ast.NodeFactory{},
-		source:  sourceText,
+		factory:          &ast.NodeFactory{},
+		source:           sourceText,
+		impliedSignature: opts.NixSignature,
 	}
 
 	// Push a root scope with well-known nix globals so that `with` expressions
@@ -69,17 +70,23 @@ func ParseNixSourceFile(opts ast.SourceFileParseOptions, sourceText string) *ast
 
 	rootNode := tree.RootNode()
 
-	// Check for a top-level doc comment with a type signature.
+	// Check for a top-level doc comment with a type signature, and identify
+	// the file's top-level expression (the root's first non-comment named
+	// child) so isTopLevelLambda can later recognize the one lambda that
+	// topLevelSig and impliedSignature apply to.
 	// e.g. /** # Type \n ``` \n default :: Nixpkgs -> Derivation \n ``` \n */
 	for i := 0; i < int(rootNode.ChildCount()); i++ {
 		child := rootNode.Child(i)
 		if child.Type() == "comment" {
-			sigs := ExtractDocTypeSignatures(c.nodeText(child))
-			if len(sigs) > 0 && sigs[0].Name == "default" {
-				c.topLevelSig = sigs[0]
-				break
+			if c.topLevelSig == nil {
+				if sigs := ExtractDocTypeSignatures(c.nodeText(child)); len(sigs) > 0 && sigs[0].Name == "default" {
+					c.topLevelSig = sigs[0]
+				}
 			}
 		} else if child.IsNamed() {
+			if child.Type() == "function_expression" {
+				c.rootLambdaNode = child
+			}
 			break // stop at first non-comment named node
 		}
 	}
@@ -182,16 +189,35 @@ func makeSourceFile(opts ast.SourceFileParseOptions, sourceText string, factory 
 
 // converter holds state for the tree-sitter CST → tsgo AST conversion.
 type converter struct {
-	factory      *ast.NodeFactory
-	source       string
-	scopes       []map[string]bool // stack of lexical scopes
-	withExprs    []*ast.Node       // stack of active `with` expressions (inner = last)
-	topLevelSig  *NixTypeSignature // doc comment type sig on the file's top-level expression
-	usedTopLevel bool              // true once topLevelSig has been consumed
-	imports      []*ast.Node       // collected import declarations from `import ./path.nix`
-	nixPathImports []*ast.Node    // .nix path expressions to register as module imports
-	importNames  map[string]string // path → generated identifier name
-	importCount  int               // counter for unique import names
+	factory     *ast.NodeFactory
+	source      string
+	scopes      []map[string]bool // stack of lexical scopes
+	withExprs   []*ast.Node       // stack of active `with` expressions (inner = last)
+	topLevelSig *NixTypeSignature // doc comment type sig on the file's top-level expression
+	// rootLambdaNode is the file's top-level expression (the root's first
+	// non-comment child), when that expression is itself a function_expression.
+	// It is the single identity both topLevelSig (the `::` doc comment) and
+	// impliedSignature (tsconfig's typenix.signatures glob) use to mean "the
+	// top-level lambda", via isTopLevelLambda - one predicate, computed once
+	// in ParseNixSourceFile, instead of a per-mechanism consume-once flag that
+	// would fire on whichever formals conversion happens to run first.
+	rootLambdaNode *sitter.Node
+	// pendingReturnType is set when a `# @ts:` annotation on formals parses as a
+	// function type `(args: A) => R`: A types the formals, R is applied to the
+	// arrow function built for that lambda so its body is contextually typed.
+	// Consumed (and cleared) by the lambda that read the annotation, so it
+	// cannot leak into a nested lambda.
+	pendingReturnType *ast.Node
+	// impliedSignature is ast.SourceFileParseOptions.NixSignature: a type name
+	// that tsconfig's `typenix.signatures` glob assigned to this file. Applied
+	// to the file's top-level lambda (per isTopLevelLambda) exactly as if
+	// `# @ts: <impliedSignature>` were written above its formals, when neither
+	// an explicit annotation nor topLevelSig already claimed it.
+	impliedSignature string
+	imports          []*ast.Node       // collected import declarations from `import ./path.nix`
+	nixPathImports   []*ast.Node       // .nix path expressions to register as module imports
+	importNames      map[string]string // path → generated identifier name
+	importCount      int               // counter for unique import names
 	// classContext is non-nil when converting inside a class transform.
 	// References to the self parameter are rewritten to `this`.
 	classContext *classTransformContext
@@ -518,6 +544,9 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 
 	if formalsNode != nil {
 		bodyNode := findBodyChild(n, formalsNode)
+		// isTopLevel gates both topLevelSig and impliedSignature: only the
+		// file's actual top-level lambda may claim either (see isTopLevelLambda).
+		isTopLevel := c.isTopLevelLambda(n)
 
 		// Check for @-pattern: { a, b }@args — the identifier sibling of formals
 		var atPatternName string
@@ -549,6 +578,11 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 
 		var params []*ast.Node
 		var block *ast.Node
+		// returnType is captured immediately after the annotation is parsed and
+		// before the body is converted, so a nested lambda's own (unconditional)
+		// capture-and-clear of c.pendingReturnType at its own return statement
+		// can never consume the outer lambda's pending value.
+		var returnType *ast.Node
 
 		if atPatternName != "" && atPatternNode != nil {
 			// @-pattern: convert `{ a, b, ... }@args: body` to
@@ -564,21 +598,34 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 
 			// Check for a `# @ts: Type` comment preceding the formals.
 			// Comment may be a sibling of the function_expression (parent).
+			var explicitAnnotation bool
 			if r := c.findCommentBefore(formalsNode); r != nil && r.hasTSType {
-				if parsed := c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)); parsed != nil {
-					formalsType = parsed
+				if p, ret := c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)), c.rng(formalsNode)); p != nil {
+					formalsType, c.pendingReturnType = p, ret
+					explicitAnnotation = true
 				}
 			} else if formalsNode.Parent() != nil {
 				if r := c.findCommentBefore(formalsNode.Parent()); r != nil && r.hasTSType {
-					if parsed := c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)); parsed != nil {
-						formalsType = parsed
+					if p, ret := c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)), c.rng(formalsNode)); p != nil {
+						formalsType, c.pendingReturnType = p, ret
+						explicitAnnotation = true
 					}
+				}
+			}
+			// No explicit annotation: fall back to tsconfig's implied signature
+			// (typenix.signatures glob), applied only to the top-level lambda.
+			if !explicitAnnotation {
+				if p, ret := c.impliedAnnotationFor(isTopLevel, c.rng(formalsNode)); p != nil {
+					formalsType, c.pendingReturnType = p, ret
 				}
 			}
 
 			param := f.NewParameterDeclaration(nil, nil, paramId, nil, formalsType, nil)
 			param.Loc = c.rng(atPatternNode)
 			params = []*ast.Node{param}
+
+			returnType = c.pendingReturnType
+			c.pendingReturnType = nil
 
 			// Build destructuring statement: var { a, b = default, ... } = args;
 			var elements []*ast.Node
@@ -644,7 +691,9 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 			block = f.NewBlock(stmtList, true)
 			block.Loc = blockRange
 		} else {
-			params = c.convertFormals(formalsNode)
+			params = c.convertFormals(formalsNode, isTopLevel)
+			returnType = c.pendingReturnType
+			c.pendingReturnType = nil
 			block = c.buildFunctionBlock(n, bodyNode)
 		}
 
@@ -673,7 +722,7 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 		return f.NewArrowFunction(
 			nil, nil,
 			paramList,
-			nil, nil,
+			returnType, nil,
 			arrow,
 			block,
 		)
@@ -862,7 +911,7 @@ func (c *converter) buildFormalsTypeLiteral(n *sitter.Node) (*ast.Node, []*ast.N
 }
 
 // convertFormals converts { a, b ? default, ... } to a TS destructured parameter.
-func (c *converter) convertFormals(n *sitter.Node) []*ast.Node {
+func (c *converter) convertFormals(n *sitter.Node, isTopLevel bool) []*ast.Node {
 	f := c.factory
 
 	typeLiteral, elements := c.buildFormalsTypeLiteral(n)
@@ -878,25 +927,34 @@ func (c *converter) convertFormals(n *sitter.Node) []*ast.Node {
 	// not a sibling of the formals node itself.
 	var paramType *ast.Node
 	if r := c.findCommentBefore(n); r != nil && r.hasTSType {
-		paramType = c.parseTSTypeExpression(r.tsTypeStr, c.rng(n))
+		paramType, c.pendingReturnType = c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(n)), c.rng(n))
 	} else if n.Parent() != nil {
 		if r := c.findCommentBefore(n.Parent()); r != nil && r.hasTSType {
-			paramType = c.parseTSTypeExpression(r.tsTypeStr, c.rng(n))
+			paramType, c.pendingReturnType = c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(n)), c.rng(n))
 		}
 	}
 
-	// If there's a top-level type annotation (e.g. default :: Nixpkgs -> Derivation),
-	// use its argument type instead of the inline type literal — but only if
-	// the annotation produces something more specific than `any`. Otherwise
-	// keep the structural type from the formals pattern so destructured
-	// parameters retain their types from callPackage resolution.
-	if paramType == nil && c.topLevelSig != nil && !c.usedTopLevel {
+	// No explicit annotation: the file's own `::` doc-comment signature
+	// (e.g. default :: Nixpkgs -> Derivation) outranks tsconfig's glob, so it
+	// is tried first and only for the top-level lambda. Use its argument type
+	// instead of the inline type literal — but only if the annotation produces
+	// something more specific than `any`. Otherwise keep the structural type
+	// from the formals pattern so destructured parameters retain their types
+	// from callPackage resolution.
+	if paramType == nil && isTopLevel && c.topLevelSig != nil {
 		if ft, ok := c.topLevelSig.NixType.(*NixFuncType); ok {
 			annotType := c.nixTypeToAST(ft.Arg, c.rng(n))
 			if annotType.Kind != ast.KindAnyKeyword {
 				paramType = annotType
 			}
-			c.usedTopLevel = true
+		}
+	}
+
+	// Still nothing: fall back to tsconfig's implied signature (typenix.signatures
+	// glob), the lowest-priority form - also only for the top-level lambda.
+	if paramType == nil {
+		if p, ret := c.impliedAnnotationFor(isTopLevel, c.rng(n)); p != nil {
+			paramType, c.pendingReturnType = p, ret
 		}
 	}
 	if paramType == nil {
@@ -1419,9 +1477,131 @@ func (c *converter) findCommentBefore(n *sitter.Node) *docTypeResult {
 	return nil
 }
 
+// splitFunctionType returns (paramType, returnType) when typeNode is a function
+// type with at least one typed parameter, and (typeNode, nil) otherwise, so a
+// plain type annotation keeps its existing meaning.
+func splitFunctionType(typeNode *ast.Node) (*ast.Node, *ast.Node) {
+	if typeNode == nil || typeNode.Kind != ast.KindFunctionType {
+		return typeNode, nil
+	}
+	ft := typeNode.AsFunctionTypeNode()
+	if ft.Parameters == nil || len(ft.Parameters.Nodes) == 0 {
+		return typeNode, nil
+	}
+	first := ft.Parameters.Nodes[0].AsParameterDeclaration()
+	if first.Type == nil {
+		return typeNode, nil
+	}
+	return first.Type, ft.Type
+}
+
+// classifyAnnotation decides how a `# @ts:` type applies to a formals lambda.
+// A literal function type is split into (param, return) by splitFunctionType.
+//
+// A bare type reference (e.g. `# @ts: Module`) is ambiguous at parse time: it
+// might be today's "whole parameter type" annotation (`# @ts: Nixpkgs`, a
+// plain interface) or an alias to a function type, and the parser has no
+// symbol table to tell which. So it's rewritten as a conditional type over
+// its own text, deferring "is it a function type" to the checker: `T extends
+// (arg: infer A) => any ? A : T` for the parameter, `T extends (arg: any) =>
+// infer R ? R : any` for the return. When T isn't a function type, both fall
+// through to their else branch (T itself for the parameter, `any` for the
+// return), so non-function references are unaffected. Single parameter
+// because a nix formals lambda has exactly one, and it avoids depending on
+// `Array` from lib (the nixtest harness runs with noLib).
+//
+// The synthesized text is longer than the annotation it replaces, so it's
+// parsed via parseTSTypeExpressionAt (collapses every node onto loc) rather
+// than parseTSTypeExpression (which would offset trailing nodes past loc,
+// and on a short file past end-of-file -- see parseTSTypeExpressionAt).
+//
+// A literal function type has the same hazard: typeNode arrived offset so
+// that its first character sits at loc, which puts R (and the tail of a long
+// A) past the formals by the annotation's own width. Neither half has a true
+// location inside the formals, so the whole annotation is collapsed onto loc
+// before splitting, matching what the reference branch gets.
+func (c *converter) classifyAnnotation(tsTypeStr string, typeNode *ast.Node, loc core.TextRange) (paramType, returnType *ast.Node) {
+	if typeNode == nil {
+		return nil, nil
+	}
+	if typeNode.Kind == ast.KindFunctionType {
+		setAllPositions(typeNode, loc)
+		return splitFunctionType(typeNode)
+	}
+	if typeNode.Kind == ast.KindTypeReference {
+		paramType = c.parseTSTypeExpressionAt(
+			tsTypeStr+" extends (arg: infer __TypenixArg) => any ? __TypenixArg : "+tsTypeStr,
+			loc,
+		)
+		returnType = c.parseTSTypeExpressionAt(
+			tsTypeStr+" extends (arg: any) => infer __TypenixRet ? __TypenixRet : any",
+			loc,
+		)
+		if paramType == nil {
+			// Conditional type failed to parse (shouldn't happen for a valid
+			// reference); fall back to today's behavior rather than losing typing.
+			paramType = typeNode
+		}
+		return paramType, returnType
+	}
+	return typeNode, nil
+}
+
+// isTopLevelLambda reports whether fnNode is the file's top-level lambda: the
+// root's first non-comment expression (rootLambdaNode, set once in
+// ParseNixSourceFile), when that expression is itself a function_expression.
+// This is the single predicate both topLevelSig and impliedSignature gate on,
+// so neither can land on a nested lambda's formals just because it happens to
+// be the first one converted.
+func (c *converter) isTopLevelLambda(fnNode *sitter.Node) bool {
+	return c.rootLambdaNode != nil && fnNode != nil && c.rootLambdaNode.Equal(fnNode)
+}
+
+// impliedAnnotationFor synthesizes a `# @ts: <impliedSignature>` annotation
+// for the file's top-level lambda when it has no explicit annotation of its
+// own and topLevelSig (the `::` doc comment) didn't already claim the slot,
+// so tsconfig's `typenix.signatures` glob (Task 2) and the in-file `# @ts:`
+// comment (Task 1) go through the exact same classifyAnnotation/
+// splitFunctionType path and cannot drift apart.
+func (c *converter) impliedAnnotationFor(isTopLevel bool, loc core.TextRange) (paramType, returnType *ast.Node) {
+	if !isTopLevel || c.impliedSignature == "" {
+		return nil, nil
+	}
+	return c.classifyAnnotation(c.impliedSignature, c.parseTSTypeExpression(c.impliedSignature, loc), loc)
+}
+
 // parseTSTypeExpression parses a TypeScript type expression string into an AST type node.
 // It wraps the expression as "let _: TYPE = 0;", parses it, and extracts the type.
 func (c *converter) parseTSTypeExpression(typeExpr string, loc core.TextRange) *ast.Node {
+	typeNode := c.parseTSTypeExpressionRaw(typeExpr)
+	if typeNode == nil {
+		return nil
+	}
+	offsetPositions(typeNode, loc.Pos()-typeNode.Pos())
+	return typeNode
+}
+
+// parseTSTypeExpressionAt is like parseTSTypeExpression but collapses every
+// node of the parsed type onto exactly loc instead of preserving the parsed
+// text's own layout shifted into place. Use it when typeExpr is synthesized
+// and doesn't correspond 1:1 to the source at loc (e.g. classifyAnnotation's
+// conditional-type rewrite, which is much longer than the annotation it
+// stands for): offsetPositions would place trailing nodes past loc, and on a
+// short file past end-of-file, which panics deep in the checker's
+// error-range computation.
+func (c *converter) parseTSTypeExpressionAt(typeExpr string, loc core.TextRange) *ast.Node {
+	typeNode := c.parseTSTypeExpressionRaw(typeExpr)
+	if typeNode == nil {
+		return nil
+	}
+	setAllPositions(typeNode, loc)
+	return typeNode
+}
+
+// parseTSTypeExpressionRaw parses typeExpr (wrapped as "let _: TYPE = 0;")
+// and returns the resulting type node with its parser-assigned positions,
+// unadjusted. Callers must reposition it before use.
+func (c *converter) parseTSTypeExpressionRaw(typeExpr string) *ast.Node {
 	wrapper := "let _: " + typeExpr + " = 0;"
 	tsOpts := ast.SourceFileParseOptions{FileName: "/_type.ts", Path: "/_type.ts"}
 	tsSF := tsparser.ParseSourceFile(tsOpts, wrapper, core.ScriptKindTS)
@@ -1437,12 +1617,7 @@ func (c *converter) parseTSTypeExpression(typeExpr string, loc core.TextRange) *
 		return nil
 	}
 	decl := declList.AsVariableDeclarationList().Declarations.Nodes[0]
-	typeNode := decl.AsVariableDeclaration().Type
-	if typeNode == nil {
-		return nil
-	}
-	offsetPositions(typeNode, loc.Pos()-typeNode.Pos())
-	return typeNode
+	return decl.AsVariableDeclaration().Type
 }
 
 // offsetPositions shifts all node Loc positions by a fixed offset,

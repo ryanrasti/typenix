@@ -9,6 +9,11 @@ type SourceFileParseOptions struct {
 	FileName                       string
 	Path                           tspath.Path
 	ExternalModuleIndicatorOptions ExternalModuleIndicatorOptions
+
+	// NixSignature, when non-empty, is a type name applied to a .nix file's
+	// top-level lambda as if `# @ts: <NixSignature>` were written above its
+	// formals. Filled by the compiler from tsconfig's `typenix.signatures`.
+	NixSignature string
 }
 
 type ExternalModuleIndicatorOptions struct {

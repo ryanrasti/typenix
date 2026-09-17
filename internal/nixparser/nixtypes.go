@@ -461,6 +461,13 @@ func (p *typeParser) parseRecord() NixType {
 			p.pos++
 		}
 		fieldName := strings.TrimSpace(p.input[start:p.pos])
+		if fieldName == "" {
+			// Nothing here parses as a field (e.g. a TypeScript-style `name: T`
+			// leaves us at its single ':'). Every branch below tolerates missing
+			// tokens without advancing, so continuing would spin forever at
+			// this position; give up on the record instead.
+			break
+		}
 
 		// Check for optional marker '?'
 		optional := false

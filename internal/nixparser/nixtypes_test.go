@@ -2,6 +2,7 @@ package nixparser
 
 import (
 	"testing"
+	"time"
 )
 
 // --- ParseNixTypeSignature tests ---
@@ -133,6 +134,24 @@ func TestParseIndexedRecord(t *testing.T) {
 	t.Log("ts:", ts)
 	if ts != "<A>(a: Record<string, A>) => A[]" {
 		t.Errorf("unexpected TS: %s", ts)
+	}
+}
+
+// A record field written TypeScript-style (`lib: any`, one colon) used to
+// leave parseRecord at the same position forever. The parser runs on every
+// doc comment the LSP sees, so it must terminate on any input. A deadline
+// turns a regression into a failure instead of a hung test binary.
+func TestParseRecordWithSingleColonFieldTerminates(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ParseNixTypeSignature("default :: { lib: any; [key: string]: any } -> any")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ParseNixTypeSignature did not terminate on a single-colon record field")
 	}
 }
 
