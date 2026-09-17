@@ -12,6 +12,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/collections"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/module"
+	"github.com/microsoft/typescript-go/internal/nixparser"
 	"github.com/microsoft/typescript-go/internal/tsoptions"
 	"github.com/microsoft/typescript-go/internal/tspath"
 )
@@ -43,6 +44,13 @@ type fileLoader struct {
 
 	factoryMu sync.Mutex
 	factory   ast.NodeFactory
+
+	// signatureConfigError holds the first diagnostic raised while resolving
+	// tsconfig's `typenix.signatures` block against a .nix file. File parsing
+	// can run concurrently (see filesParser.wg), so writes are mutex-guarded;
+	// only the first is kept.
+	signatureConfigErrorMu sync.Mutex
+	signatureConfigError   *ast.Diagnostic
 
 	projectReferenceFileMapper *projectReferenceFileMapper
 	dtsDirectories             collections.Set[tspath.Path]
@@ -92,6 +100,11 @@ type processedFiles struct {
 	// filesByPath for redirect files
 	redirectFilesByPath map[tspath.Path]*redirectsFile
 	finishedProcessing  bool
+
+	// signatureConfigError is set when tsconfig's `typenix.signatures` block
+	// was malformed for a .nix file encountered during parsing. Surfaced by
+	// Program.GetProgramDiagnostics.
+	signatureConfigError *ast.Diagnostic
 }
 
 type jsxRuntimeImportSpecifier struct {
@@ -173,7 +186,9 @@ func processAllProgramFiles(
 	loader.projectReferenceFileMapper.loader = nil
 	loader.projectReferenceFileMapper.host = nil
 
-	return loader.filesParser.getProcessedFiles(&loader)
+	processed := loader.filesParser.getProcessedFiles(&loader)
+	processed.signatureConfigError = loader.signatureConfigError
+	return processed
 }
 
 func (p *fileLoader) toPath(file string) tspath.Path {
@@ -309,12 +324,34 @@ func (p *fileLoader) loadSourceFileMetaData(fileName string) ast.SourceFileMetaD
 func (p *fileLoader) parseSourceFile(t *parseTask) *ast.SourceFile {
 	path := p.toPath(t.normalizedFilePath)
 	options := p.projectReferenceFileMapper.getCompilerOptionsForFile(t)
-	sourceFile := p.opts.Host.GetSourceFile(ast.SourceFileParseOptions{
+	parseOpts := ast.SourceFileParseOptions{
 		FileName:                       t.normalizedFilePath,
 		Path:                           path,
 		ExternalModuleIndicatorOptions: ast.GetExternalModuleIndicatorOptions(t.normalizedFilePath, options, t.metadata),
-	})
-	return sourceFile
+	}
+	if strings.HasSuffix(t.normalizedFilePath, ".nix") && p.opts.Config != nil {
+		configDir := tspath.GetDirectoryPath(p.opts.Config.ConfigName())
+		if configDir == "" {
+			configDir = p.opts.Host.GetCurrentDirectory()
+		}
+		sig, diag := nixparser.SignatureFor(p.opts.Config.Raw, configDir, t.normalizedFilePath, p.opts.Host.FS().UseCaseSensitiveFileNames())
+		if diag != nil {
+			p.recordSignatureConfigError(diag)
+		}
+		parseOpts.NixSignature = sig
+	}
+	return p.opts.Host.GetSourceFile(parseOpts)
+}
+
+// recordSignatureConfigError keeps the first diagnostic raised while
+// resolving `typenix.signatures` for a file. Only the first is surfaced;
+// later parses that hit the same malformed block would just repeat it.
+func (p *fileLoader) recordSignatureConfigError(diag *ast.Diagnostic) {
+	p.signatureConfigErrorMu.Lock()
+	defer p.signatureConfigErrorMu.Unlock()
+	if p.signatureConfigError == nil {
+		p.signatureConfigError = diag
+	}
 }
 
 func (p *fileLoader) resolveTripleslashPathReference(moduleName string, containingFile string, index int) resolvedRef {

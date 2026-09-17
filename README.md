@@ -123,6 +123,28 @@ it checks any object literal, so an unknown attribute is an error:
 A bare type name that resolves to a function type works the same way
 (`# @ts: MyModule`).
 
+## Signatures by glob
+
+Instead of annotating every file, `tsconfig.json` can assign a signature to all
+files matching a glob:
+
+```json
+{
+  "include": ["types/*.d.ts", "nix/**/*.nix"],
+  "typenix": {
+    "signatures": { "nix/nixos/**/*.nix": "NixosModule" }
+  }
+}
+```
+
+A matching file whose top-level expression is a lambda with formals
+(`{ ... }:` or `{ ... }@args:`) is typed as if `# @ts: NixosModule` were
+written above its formals. The bare `x: body` form reads no annotation, so the
+glob does not apply to it. Globs use the same syntax as `include`. Both in-file
+forms win over the glob: a `# @ts:` annotation first, then a `default :: ...`
+doc-comment signature; the glob applies only when the file has neither. Among
+globs, the longest pattern wins.
+
 ## Building
 
 ```sh

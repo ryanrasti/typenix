@@ -256,6 +256,16 @@ func (p *Program) GetSourceFileFromReference(origin *ast.SourceFile, ref *ast.Fi
 func NewProgram(opts ProgramOptions) *Program {
 	p := &Program{opts: opts}
 	p.processedFiles = processAllProgramFiles(p.opts, p.SingleThreaded())
+	if p.signatureConfigError != nil {
+		// A malformed `typenix.signatures` block is discovered lazily, while
+		// parsing each .nix file, rather than while parsing the config file
+		// itself, so it can't live in ParsedCommandLine.Errors. It goes into
+		// programDiagnostics rather than config-parsing diagnostics because the
+		// LSP publishes GetProgramDiagnostics but not
+		// GetConfigFileParsingDiagnostics (internal/project/session.go) - a
+		// config diagnostic living only there would be silent in the editor.
+		p.programDiagnostics = append(p.programDiagnostics, p.signatureConfigError)
+	}
 	p.initCheckerPool()
 	p.verifyCompilerOptions()
 	return p
