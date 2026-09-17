@@ -188,6 +188,12 @@ type converter struct {
 	withExprs    []*ast.Node       // stack of active `with` expressions (inner = last)
 	topLevelSig  *NixTypeSignature // doc comment type sig on the file's top-level expression
 	usedTopLevel bool              // true once topLevelSig has been consumed
+	// pendingReturnType is set when a `# @ts:` annotation on formals parses as a
+	// function type `(args: A) => R`: A types the formals, R is applied to the
+	// arrow function built for that lambda so its body is contextually typed.
+	// Consumed (and cleared) by the lambda that read the annotation, so it
+	// cannot leak into a nested lambda.
+	pendingReturnType *ast.Node
 	imports      []*ast.Node       // collected import declarations from `import ./path.nix`
 	nixPathImports []*ast.Node    // .nix path expressions to register as module imports
 	importNames  map[string]string // path → generated identifier name
@@ -549,6 +555,11 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 
 		var params []*ast.Node
 		var block *ast.Node
+		// returnType is captured immediately after the annotation is parsed and
+		// before the body is converted, so a nested lambda's own (unconditional)
+		// capture-and-clear of c.pendingReturnType at its own return statement
+		// can never consume the outer lambda's pending value.
+		var returnType *ast.Node
 
 		if atPatternName != "" && atPatternNode != nil {
 			// @-pattern: convert `{ a, b, ... }@args: body` to
@@ -565,13 +576,13 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 			// Check for a `# @ts: Type` comment preceding the formals.
 			// Comment may be a sibling of the function_expression (parent).
 			if r := c.findCommentBefore(formalsNode); r != nil && r.hasTSType {
-				if parsed := c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)); parsed != nil {
-					formalsType = parsed
+				if p, ret := c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)), c.rng(formalsNode)); p != nil {
+					formalsType, c.pendingReturnType = p, ret
 				}
 			} else if formalsNode.Parent() != nil {
 				if r := c.findCommentBefore(formalsNode.Parent()); r != nil && r.hasTSType {
-					if parsed := c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)); parsed != nil {
-						formalsType = parsed
+					if p, ret := c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(formalsNode)), c.rng(formalsNode)); p != nil {
+						formalsType, c.pendingReturnType = p, ret
 					}
 				}
 			}
@@ -579,6 +590,9 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 			param := f.NewParameterDeclaration(nil, nil, paramId, nil, formalsType, nil)
 			param.Loc = c.rng(atPatternNode)
 			params = []*ast.Node{param}
+
+			returnType = c.pendingReturnType
+			c.pendingReturnType = nil
 
 			// Build destructuring statement: var { a, b = default, ... } = args;
 			var elements []*ast.Node
@@ -645,6 +659,8 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 			block.Loc = blockRange
 		} else {
 			params = c.convertFormals(formalsNode)
+			returnType = c.pendingReturnType
+			c.pendingReturnType = nil
 			block = c.buildFunctionBlock(n, bodyNode)
 		}
 
@@ -673,7 +689,7 @@ func (c *converter) convertFunction(n *sitter.Node) *ast.Node {
 		return f.NewArrowFunction(
 			nil, nil,
 			paramList,
-			nil, nil,
+			returnType, nil,
 			arrow,
 			block,
 		)
@@ -878,10 +894,10 @@ func (c *converter) convertFormals(n *sitter.Node) []*ast.Node {
 	// not a sibling of the formals node itself.
 	var paramType *ast.Node
 	if r := c.findCommentBefore(n); r != nil && r.hasTSType {
-		paramType = c.parseTSTypeExpression(r.tsTypeStr, c.rng(n))
+		paramType, c.pendingReturnType = c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(n)), c.rng(n))
 	} else if n.Parent() != nil {
 		if r := c.findCommentBefore(n.Parent()); r != nil && r.hasTSType {
-			paramType = c.parseTSTypeExpression(r.tsTypeStr, c.rng(n))
+			paramType, c.pendingReturnType = c.classifyAnnotation(r.tsTypeStr, c.parseTSTypeExpression(r.tsTypeStr, c.rng(n)), c.rng(n))
 		}
 	}
 
@@ -1419,9 +1435,108 @@ func (c *converter) findCommentBefore(n *sitter.Node) *docTypeResult {
 	return nil
 }
 
+// splitFunctionType returns (paramType, returnType) when typeNode is a function
+// type with at least one typed parameter, and (typeNode, nil) otherwise, so a
+// plain type annotation keeps its existing meaning.
+func splitFunctionType(typeNode *ast.Node) (*ast.Node, *ast.Node) {
+	if typeNode == nil || typeNode.Kind != ast.KindFunctionType {
+		return typeNode, nil
+	}
+	ft := typeNode.AsFunctionTypeNode()
+	if ft.Parameters == nil || len(ft.Parameters.Nodes) == 0 {
+		return typeNode, nil
+	}
+	first := ft.Parameters.Nodes[0].AsParameterDeclaration()
+	if first.Type == nil {
+		return typeNode, nil
+	}
+	return first.Type, ft.Type
+}
+
+// classifyAnnotation decides how a `# @ts:` type applies to a formals lambda.
+// A literal function type is split into (param, return) by splitFunctionType.
+//
+// A bare type reference (e.g. `# @ts: Module`) is ambiguous at parse time: it
+// might be today's "whole parameter type" annotation (`# @ts: Nixpkgs`, a
+// plain interface) or an alias to a function type, and the parser has no
+// symbol table to tell which. So it's rewritten as a conditional type over
+// its own text, deferring "is it a function type" to the checker: `T extends
+// (arg: infer A) => any ? A : T` for the parameter, `T extends (arg: any) =>
+// infer R ? R : any` for the return. When T isn't a function type, both fall
+// through to their else branch (T itself for the parameter, `any` for the
+// return), so non-function references are unaffected. Single parameter
+// because a nix formals lambda has exactly one, and it avoids depending on
+// `Array` from lib (the nixtest harness runs with noLib).
+//
+// The synthesized text is longer than the annotation it replaces, so it's
+// parsed via parseTSTypeExpressionAt (collapses every node onto loc) rather
+// than parseTSTypeExpression (which would offset trailing nodes past loc,
+// and on a short file past end-of-file -- see parseTSTypeExpressionAt).
+//
+// A literal function type has the same hazard: typeNode arrived offset so
+// that its first character sits at loc, which puts R (and the tail of a long
+// A) past the formals by the annotation's own width. Neither half has a true
+// location inside the formals, so the whole annotation is collapsed onto loc
+// before splitting, matching what the reference branch gets.
+func (c *converter) classifyAnnotation(tsTypeStr string, typeNode *ast.Node, loc core.TextRange) (paramType, returnType *ast.Node) {
+	if typeNode == nil {
+		return nil, nil
+	}
+	if typeNode.Kind == ast.KindFunctionType {
+		setAllPositions(typeNode, loc)
+		return splitFunctionType(typeNode)
+	}
+	if typeNode.Kind == ast.KindTypeReference {
+		paramType = c.parseTSTypeExpressionAt(
+			tsTypeStr+" extends (arg: infer __TypenixArg) => any ? __TypenixArg : "+tsTypeStr,
+			loc,
+		)
+		returnType = c.parseTSTypeExpressionAt(
+			tsTypeStr+" extends (arg: any) => infer __TypenixRet ? __TypenixRet : any",
+			loc,
+		)
+		if paramType == nil {
+			// Conditional type failed to parse (shouldn't happen for a valid
+			// reference); fall back to today's behavior rather than losing typing.
+			paramType = typeNode
+		}
+		return paramType, returnType
+	}
+	return typeNode, nil
+}
+
 // parseTSTypeExpression parses a TypeScript type expression string into an AST type node.
 // It wraps the expression as "let _: TYPE = 0;", parses it, and extracts the type.
 func (c *converter) parseTSTypeExpression(typeExpr string, loc core.TextRange) *ast.Node {
+	typeNode := c.parseTSTypeExpressionRaw(typeExpr)
+	if typeNode == nil {
+		return nil
+	}
+	offsetPositions(typeNode, loc.Pos()-typeNode.Pos())
+	return typeNode
+}
+
+// parseTSTypeExpressionAt is like parseTSTypeExpression but collapses every
+// node of the parsed type onto exactly loc instead of preserving the parsed
+// text's own layout shifted into place. Use it when typeExpr is synthesized
+// and doesn't correspond 1:1 to the source at loc (e.g. classifyAnnotation's
+// conditional-type rewrite, which is much longer than the annotation it
+// stands for): offsetPositions would place trailing nodes past loc, and on a
+// short file past end-of-file, which panics deep in the checker's
+// error-range computation.
+func (c *converter) parseTSTypeExpressionAt(typeExpr string, loc core.TextRange) *ast.Node {
+	typeNode := c.parseTSTypeExpressionRaw(typeExpr)
+	if typeNode == nil {
+		return nil
+	}
+	setAllPositions(typeNode, loc)
+	return typeNode
+}
+
+// parseTSTypeExpressionRaw parses typeExpr (wrapped as "let _: TYPE = 0;")
+// and returns the resulting type node with its parser-assigned positions,
+// unadjusted. Callers must reposition it before use.
+func (c *converter) parseTSTypeExpressionRaw(typeExpr string) *ast.Node {
 	wrapper := "let _: " + typeExpr + " = 0;"
 	tsOpts := ast.SourceFileParseOptions{FileName: "/_type.ts", Path: "/_type.ts"}
 	tsSF := tsparser.ParseSourceFile(tsOpts, wrapper, core.ScriptKindTS)
@@ -1437,12 +1552,7 @@ func (c *converter) parseTSTypeExpression(typeExpr string, loc core.TextRange) *
 		return nil
 	}
 	decl := declList.AsVariableDeclarationList().Declarations.Nodes[0]
-	typeNode := decl.AsVariableDeclaration().Type
-	if typeNode == nil {
-		return nil
-	}
-	offsetPositions(typeNode, loc.Pos()-typeNode.Pos())
-	return typeNode
+	return decl.AsVariableDeclaration().Type
 }
 
 // offsetPositions shifts all node Loc positions by a fixed offset,
